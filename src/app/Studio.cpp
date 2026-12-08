@@ -1,6 +1,8 @@
 #include "app/Studio.h"
+#include "app/AudioExport.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 
@@ -503,6 +505,11 @@ Studio::Studio(PluginSession* hosted)
         };
     } else {
         audioButton.onClick = [this] { openAudioSettings(); };
+        addAndMakeVisible(exportAudioButton);
+        exportAudioButton.setMouseClickGrabsKeyboardFocus(false);
+        exportAudioButton.setTooltip("Render the current loop to a stereo WAV file.");
+        exportAudioButton.setColour(juce::TextButton::textColourOffId, lilac);
+        exportAudioButton.onClick = [this] { showAudioExportMenu(); };
     }
     hitButton.onClick = [this] { audition(selectedTrackIndex); };
     followButton.setClickingTogglesState(true);
@@ -891,6 +898,10 @@ void Studio::resized()
     auto fileTools = headerArea.withSizeKeepingCentre(headerArea.getWidth(), 32);
     audioButton.setBounds(fileTools.removeFromRight(plugin ? 88 : 65));
     fileTools.removeFromRight(8);
+    if (standalone) {
+        exportAudioButton.setBounds(fileTools.removeFromRight(98));
+        fileTools.removeFromRight(8);
+    }
     exportButton.setBounds(fileTools.removeFromRight(77));
     fileTools.removeFromRight(8);
     importButton.setBounds(fileTools.removeFromRight(67));
@@ -1660,6 +1671,52 @@ void Studio::exportPattern()
         });
 }
 
+void Studio::showAudioExportMenu()
+{
+    if (chooser || audioExportTask.valid()) return;
+    juce::PopupMenu menu;
+    menu.addItem(1, "Loop only");
+    menu.addItem(2, "Loop with 8-second tail");
+    const auto self = juce::Component::SafePointer<Studio>(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(exportAudioButton),
+        [self](int choice) {
+            if (self != nullptr && choice != 0) self->chooseAudioExportFile(choice == 2);
+        });
+}
+
+void Studio::chooseAudioExportFile(bool includeTail)
+{
+    if (chooser || audioExportTask.valid()) return;
+    const auto name = juce::File::createLegalFileName(document.name);
+    const auto initial = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                             .getChildFile(name.isEmpty() ? "Pulseform.wav" : name + ".wav");
+    chooser = std::make_unique<juce::FileChooser>("Export Pulseform audio", initial, "*.wav");
+    const auto self = juce::Component::SafePointer<Studio>(this);
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                         juce::FileBrowserComponent::warnAboutOverwriting,
+        [self, pattern = document.pattern, includeTail](const juce::FileChooser& dialog) {
+            if (self == nullptr) return;
+            const auto destination = dialog.getResult();
+            self->chooser.reset();
+            if (destination == juce::File{}) return;
+            const auto file = destination.hasFileExtension("wav") ? destination : destination.withFileExtension("wav");
+            if (file != destination && file.exists()) {
+                self->status("Select the existing .wav file to confirm replacing it.", true);
+                return;
+            }
+            try {
+                self->audioExportName = file.getFileName();
+                self->audioExportTask = std::async(std::launch::async, [pattern, file, includeTail] {
+                    return exportAudio(pattern, file, includeTail);
+                });
+                self->exportAudioButton.setEnabled(false);
+                self->status("Rendering " + self->audioExportName);
+            } catch (const std::exception&) {
+                self->status("Could not start the audio export.", true);
+            }
+        });
+}
+
 void Studio::openAudioSettings()
 {
     if (audioDialog != nullptr) {
@@ -1702,6 +1759,15 @@ bool Studio::keyPressed(const juce::KeyPress& key)
 
 void Studio::timerCallback()
 {
+    if (audioExportTask.valid() && audioExportTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        exportAudioButton.setEnabled(true);
+        try {
+            const auto result = audioExportTask.get();
+            status(result.wasOk() ? "Exported " + audioExportName : result.getErrorMessage(), result.failed());
+        } catch (const std::exception&) {
+            status("Could not render the WAV audio.", true);
+        }
+    }
     if (plugin) {
         if (plugin->restoreRevision.load(std::memory_order_acquire) != restoreRevision) {
             auto restored = plugin->snapshot();

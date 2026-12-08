@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Pulseform VERSION 0.2.0 LANGUAGES C CXX)
+project(Pulseform VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -43,7 +43,7 @@ if(PULSEFORM_BUILD_APP)
         COMPANY_NAME Pulseform
         BUNDLE_ID org.pulseform.drums
     )
-    target_sources(Pulseform PRIVATE src/app/Main.cpp src/app/Studio.cpp src/app/PatternFile.cpp)
+    target_sources(Pulseform PRIVATE src/app/Main.cpp src/app/Studio.cpp src/app/PatternFile.cpp src/app/AudioExport.cpp)
     target_compile_definitions(Pulseform PRIVATE
         PULSEFORM_VERSION="${PROJECT_VERSION}"
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0
@@ -56,6 +56,12 @@ if(PULSEFORM_BUILD_APP)
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
     )
+    if(BUILD_TESTING)
+        add_executable(pulseform_audio_export_tests tests/AudioExportTests.cpp src/app/AudioExport.cpp)
+        target_link_libraries(pulseform_audio_export_tests PRIVATE pulseform_core juce::juce_audio_formats)
+        target_compile_definitions(pulseform_audio_export_tests PRIVATE JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0)
+        add_test(NAME pulseform_audio_export COMMAND pulseform_audio_export_tests)
+    endif()
 endif()
 
 if(PULSEFORM_BUILD_VST3)
@@ -72,7 +78,7 @@ if(PULSEFORM_BUILD_VST3)
         COPY_PLUGIN_AFTER_BUILD FALSE
         VST3_CATEGORIES Instrument Synth
     )
-    target_sources(PulseformPlugin PRIVATE src/plugin/PluginProcessor.cpp src/app/Studio.cpp src/app/PatternFile.cpp)
+    target_sources(PulseformPlugin PRIVATE src/plugin/PluginProcessor.cpp src/app/Studio.cpp src/app/PatternFile.cpp src/app/AudioExport.cpp)
     target_compile_definitions(PulseformPlugin PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=0 JUCE_VST3_CAN_REPLACE_VST2=0
     )

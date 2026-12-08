@@ -30,6 +30,7 @@ public:
     void prepare(double sampleRate);
     void setPattern(const Pattern&) noexcept;
     void setPlaying(bool playing) noexcept;
+    void endSequence() noexcept;
     void trigger(Voice, const Patch&) noexcept;
     void audition(std::size_t track) noexcept;
     void triggerTrack(std::size_t track, int velocity) noexcept;
@@ -38,6 +39,7 @@ public:
     void render(float* mono, int sampleCount) noexcept;
     void renderStereo(float* left, float* right, int sampleCount) noexcept;
     int currentStep() const noexcept { return playhead; }
+    int latencySamples() const noexcept { return compressor.latencySamples(); }
     float peak() const noexcept { return lastPeak; }
     float gainReductionDb() const noexcept { return lastReductionDb; }
 

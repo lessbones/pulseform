@@ -5,6 +5,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <future>
 #include <optional>
 
 namespace pulseform {
@@ -117,6 +118,8 @@ private:
     void paintSteps(juce::Point<int>, bool start, bool erase);
     void openPattern();
     void exportPattern();
+    void showAudioExportMenu();
+    void chooseAudioExportFile(bool includeTail);
     void openAudioSettings();
     void status(juce::String, bool error = false);
     void timerCallback() override;
@@ -165,6 +168,7 @@ private:
     std::array<Knob, 2> sendKnobs;
     juce::TextButton playButton { text("▶  Play") }, stopButton { text("■  Stop") };
     juce::TextButton newButton { "New" }, importButton { "Import" }, exportButton { "Export" }, audioButton { "Audio" };
+    juce::TextButton exportAudioButton { "Export WAV" };
     juce::TextButton followButton { "Follow" }, hitButton { text("▶  Audition") };
     juce::TextButton recordButton { text("●  Record") }, clearButton { "Clear step" };
     juce::TextButton soundPageButton { "Sound" }, instabilityPageButton { "Instability" };
@@ -181,6 +185,8 @@ private:
     juce::Rectangle<int> meterArea, tempoArea, swingArea, volumeArea, tapeDriveArea, tapeMixArea, tapeHissArea, gridColumns, scopeArea;
     std::array<float, 260> waveMin {}, waveMax {};
     std::unique_ptr<juce::FileChooser> chooser;
+    std::future<juce::Result> audioExportTask;
+    juce::String audioExportName;
     juce::Component::SafePointer<juce::DialogWindow> audioDialog;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Studio)

@@ -25,6 +25,8 @@ The selectable instruments include kick, snare, clap, closed hi-hat, open hi-hat
 
 Use **New** to start from an empty pattern or reload the demo. Pulseform restores the current pattern on launch. Use **Export** and **Import** to keep or share additional patterns as JSON files.
 
+In the standalone app, use **Export WAV** to render the current loop as stereo 24-bit audio at 48 kHz. Choose **Loop only** for the exact loop length, or include an eight-second tail for the plate and delay. The render uses the current mix, automation and effects.
+
 ## Current Windows preview
 
 **Drawing steps:** click and hold on an empty pad to paint hits, or start on an

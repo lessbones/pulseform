@@ -27,6 +27,7 @@ public:
 
     void setEnabled(bool enabled) noexcept { targetBlend = enabled ? 1.0 : 0.0; }
 
+    int latencySamples() const noexcept { return delay; }
     float gainReductionDb() const noexcept { return reductionDb; }
 
     float process(float input) noexcept { return process(input, input)[0]; }

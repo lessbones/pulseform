@@ -123,6 +123,14 @@ void Engine::setPlaying(bool playing) noexcept
     }
 }
 
+void Engine::endSequence() noexcept
+{
+    // Leave voices and their final mix targets in place so an offline bounce can ring out.
+    running = false;
+    playhead = -1;
+    ratchets = {};
+}
+
 void Engine::strike(Voice voice, const Patch& patch, bool sequenced, double phaseOffset, std::size_t track) noexcept
 {
     if (voice == Voice::closedHat || voice == Voice::openHat)

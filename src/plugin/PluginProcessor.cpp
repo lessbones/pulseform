@@ -37,7 +37,7 @@ public:
     {
         rate = sampleRate;
         engine.prepare(sampleRate);
-        setLatencySamples(std::clamp(static_cast<int>(std::ceil(sampleRate * 0.003)), 1, 1023));
+        setLatencySamples(engine.latencySamples());
         patternRevision = 0;
         expectedBeat.reset();
         session.playback.ready.store(true);
