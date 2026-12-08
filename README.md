@@ -2,6 +2,8 @@
 
 Pulseform is an open-source native drum synthesizer and ten-track, 64-step sequencer built with C++20 and JUCE. It runs as a standalone desktop app or as a VST3 instrument. Each instrument has a small set of controls tailored to that sound.
 
+![Pulseform main Pattern screen with the After Hours demo, step sequencer, sound controls, automation lane, and effects](docs/images/pulseform-pattern.jpg)
+
 ## Use the Windows VST3
 
 1. Extract the Windows x64 VST3 ZIP. Copy the entire `Pulseform.vst3` folder into `C:\Program Files\Common Files\VST3`.
