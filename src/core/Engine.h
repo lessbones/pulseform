@@ -1,8 +1,14 @@
 #pragma once
 
 #include "core/Synth.h"
+#include "core/AnalogDelay.h"
+#include "core/Tape.h"
+#include "core/Crusher.h"
+#include "core/Plate.h"
+#include "core/MasterCompressor.h"
 
 #include <atomic>
+#include <vector>
 
 namespace pulseform {
 
@@ -21,25 +27,53 @@ private:
 
 class Engine {
 public:
-    void prepare(double sampleRate) noexcept;
+    void prepare(double sampleRate);
     void setPattern(const Pattern&) noexcept;
     void setPlaying(bool playing) noexcept;
     void trigger(Voice, const Patch&) noexcept;
-    void audition(Voice voice) noexcept { trigger(voice, pattern.tracks[index(voice)].base); }
+    void audition(std::size_t track) noexcept;
+    void triggerTrack(std::size_t track, int velocity) noexcept;
+    void setHostTempo(double bpm) noexcept;
+    void seekToBeat(double quarterNotes) noexcept;
     void render(float* mono, int sampleCount) noexcept;
+    void renderStereo(float* left, float* right, int sampleCount) noexcept;
     int currentStep() const noexcept { return playhead; }
     float peak() const noexcept { return lastPeak; }
+    float gainReductionDb() const noexcept { return lastReductionDb; }
 
 private:
-    struct Slot { Hit hit; bool sequenced = false; std::uint64_t order = 0; };
+    struct Slot { Hit hit; bool sequenced = false; std::size_t track = 0; std::uint64_t order = 0; };
 
-    void strike(Voice, const Patch&, bool sequenced) noexcept;
+    void strike(Voice, const Patch&, bool sequenced, double phaseOffset = 0.0, std::size_t track = 0) noexcept;
+    double effectiveTempo() const noexcept;
+    void updateDelaySettings() noexcept;
     void advance() noexcept;
+    void advanceRatchets() noexcept;
+    void updateTrackMixTargets(std::size_t track) noexcept;
+    struct Ratchet { int remaining = 0; double until = 0, interval = 0; };
+    std::array<Ratchet, trackCount> ratchets;
 
-    static constexpr std::size_t maxPolyphony = 48;
+    static constexpr std::size_t maxPolyphony = 6 * trackCount;
     Pattern pattern;
+    void renderOutput(float* left, float* right, int sampleCount, bool mono) noexcept;
+    Tape tape, tapeRight;
+    std::array<std::array<float, 2>, trackCount> panGains {}, panTargets {};
+    float width = 1.0f, widthTarget = 1.0f;
+    std::vector<float> widthDelay;
+    std::size_t widthDelayPosition = 0;
+    float widthBass = 0.0f, widthBassAlpha = 0.0f;
+    Plate plate;
+    AnalogDelay delay;
+    std::array<Crusher, trackCount> crushers;
+    std::array<float, trackCount> sends {}, sendTargets {};
+    std::array<float, trackCount> delaySends {}, delaySendTargets {};
+    float delayReturn = 0.45f, delayReturnTarget = 0.45f;
+    float plateReturn = 0.35f, plateReturnTarget = 0.35f;
+    MasterCompressor compressor;
+    std::uint64_t clockFrames = 0;
     std::array<Slot, maxPolyphony> slots;
     double rate = 48000.0;
+    double hostTempo = 0.0;
     double untilStep = 0.0;
     std::uint64_t triggerOrder = 0;
     std::uint32_t seed = 937153;
@@ -51,6 +85,7 @@ private:
     float masterTarget = 0.75f;
     float masterSmoothing = 0.0f;
     float lastPeak = 0.0f;
+    float lastReductionDb = 0.0f;
 };
 
 } // namespace pulseform

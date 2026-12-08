@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app/PatternFile.h"
+#include "app/PluginSession.h"
 #include "core/Engine.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -13,7 +13,7 @@ class Studio final : public juce::Component,
                      private juce::AudioIODeviceCallback,
                      private juce::Timer {
 public:
-    Studio();
+    explicit Studio(PluginSession* hosted = nullptr);
     ~Studio() override;
 
     void paint(juce::Graphics&) override;
@@ -35,17 +35,27 @@ private:
     public:
         struct State {
             juce::Colour colour;
+            int ratchets = 1;
             bool hit = false, locked = false, selected = false, playing = false, audible = true, quarter = false;
             bool operator==(const State&) const = default;
         };
         void update(State);
         void paintButton(juce::Graphics&, bool, bool) override;
         void mouseDown(const juce::MouseEvent&) override;
+        void mouseDrag(const juce::MouseEvent&) override;
+        void mouseUp(const juce::MouseEvent&) override;
+        bool keyPressed(const juce::KeyPress&) override;
 
         std::function<void()> onSelect;
+        std::function<void()> onRatchetStart;
+        std::function<void(int)> onRatchetCommit;
+        std::function<void(juce::Point<int>, bool, bool)> onPaint;
 
     private:
         State visual;
+        bool painting = false, ratcheting = false, ratchetEdited = false;
+        int ratchetPreview = 1, ratchetStart = 1;
+        int ratchetAnchor = 0, ratchetOffset = 0;
     };
 
     class Lane final : public juce::Component, public juce::SettableTooltipClient {
@@ -78,26 +88,33 @@ private:
     };
 
     const ParameterSpec& laneParameter() const;
-    Track& selectedTrack() { return document.pattern.tracks[index(selectedVoice)]; }
-    const Track& selectedTrack() const { return document.pattern.tracks[index(selectedVoice)]; }
+    Voice selectedModule() const { return selectedTrack().module; }
+    std::span<const ParameterSpec> knobParameters() const { return instabilityPage ? instabilitySpecs() : spec(selectedModule()).parameters; }
+    Track& selectedTrack() { return document.pattern.tracks[selectedTrackIndex]; }
+    const Track& selectedTrack() const { return document.pattern.tracks[selectedTrackIndex]; }
     juce::Colour voiceColour() const;
-    void select(Voice, int step);
+    void select(std::size_t track, int step);
     void selectBar(int bar);
     void setTransport(bool);
+    void syncTransport();
     void syncGrid();
     void syncVoice();
     void syncLane();
     void syncSession();
+    void syncLoopControls();
+    void syncTrackEffects();
+    void syncDelayControls();
     void change(bool waveformChanged = false);
     void requestSave();
     void saveSession();
     void buildWaveform();
-    void audition(Voice);
+    void audition(std::size_t track);
     void updateKnob(std::size_t);
     void recordValue(Parameter, int);
     void lockValue(int step, std::optional<int> value);
     void load(PatternDocument);
     void showNewMenu();
+    void paintSteps(juce::Point<int>, bool start, bool erase);
     void openPattern();
     void exportPattern();
     void openAudioSettings();
@@ -109,45 +126,59 @@ private:
     void audioDeviceIOCallbackWithContext(const float* const*, int, float* const*, int, int,
                                           const juce::AudioIODeviceCallbackContext&) override;
 
+    struct StandaloneAudio {
+        juce::AudioDeviceManager devices;
+        PatternMailbox mailbox;
+        Engine engine;
+        Pattern audioPattern;
+    };
     Theme theme;
     PatternDocument document { "After Hours", Pattern::afterHours() };
-    juce::AudioDeviceManager devices;
-    PatternMailbox mailbox;
-    Engine engine;
-    Pattern audioPattern;
-    std::atomic<bool> wantsPlayback { false };
-    std::atomic<unsigned> auditions { 0 };
-    std::atomic<int> audioStep { -1 };
-    std::atomic<float> peak { 0.0f };
-    std::atomic<bool> deviceReady { false };
+    PluginSession* const plugin;
+    std::unique_ptr<StandaloneAudio> standalone;
+    PlaybackSignals localPlayback;
+    PlaybackSignals& playback;
+    unsigned restoreRevision = 0;
+    bool shownPlaying = false;
     bool unsent = false;
     bool sessionDirty = false;
     double saveAfter = 0.0, statusUntil = 0.0;
     bool waveDirty = true;
-    float meter = 0.0f;
+    float meter = 0.0f, reductionMeter = 0.0f;
     int playhead = -1;
     int page = 0;
     int selectedStep = 0;
-    Voice selectedVoice = Voice::kick;
+    std::size_t selectedTrackIndex = 0;
     Parameter laneId = Parameter::sweep;
     bool recording = false;
+    std::optional<std::size_t> draggedSend;
+    int ratchetStep = 0;
+    bool instabilityPage = false;
+    bool paintValue = false;
+    juce::Point<int> previousPaint;
     std::optional<std::size_t> draggedKnob;
     juce::String audioError;
 
-    std::array<TrackStrip, voiceCount> strips;
+    std::array<TrackStrip, trackCount> strips;
     std::array<juce::TextButton, maxSteps / stepsPerBar> barButtons;
-    std::array<Knob, 6> knobs;
+    std::array<Knob, 9> knobs;
+    std::array<Knob, 2> sendKnobs;
     juce::TextButton playButton { text("▶  Play") }, stopButton { text("■  Stop") };
     juce::TextButton newButton { "New" }, importButton { "Import" }, exportButton { "Export" }, audioButton { "Audio" };
     juce::TextButton followButton { "Follow" }, hitButton { text("▶  Audition") };
     juce::TextButton recordButton { text("●  Record") }, clearButton { "Clear step" };
-    juce::Slider tempo, swing, volume, lockEditor;
-    juce::ComboBox length, parameter;
+    juce::TextButton soundPageButton { "Sound" }, instabilityPageButton { "Instability" };
+    juce::TextButton masterCompButton { "Master Comp" }, pitchSnapButton { "Snap" }, pingPongButton { "Ping-pong" };
+    juce::Slider tempo, swing, volume, lockEditor, tapeDrive, tapeMix, tapeHiss, reverbReturn, reverbDecay, reverbBrightness, stereoWidth,
+        delayReturn, delayTime, delayFeedback, delayTone, delayWow;
+    juce::ComboBox length, loopStart, parameter, module, delayDivision;
     juce::Label patternName, statusLabel;
     Lane lane { *this };
     juce::TooltipWindow tooltips { this, 550 };
     juce::Rectangle<int> headerArea, transportArea, gridArea, voiceArea, automationArea, footerArea;
-    juce::Rectangle<int> meterArea, tempoArea, swingArea, volumeArea, gridColumns, scopeArea;
+    juce::Rectangle<int> effectsArea, plateTitleArea, reductionArea, reverbReturnArea, reverbDecayArea, reverbBrightnessArea,
+        stereoWidthArea, delayTitleArea, delayReturnArea, delayTimeArea, delayFeedbackArea, delayToneArea, delayWowArea;
+    juce::Rectangle<int> meterArea, tempoArea, swingArea, volumeArea, tapeDriveArea, tapeMixArea, tapeHissArea, gridColumns, scopeArea;
     std::array<float, 260> waveMin {}, waveMax {};
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Component::SafePointer<juce::DialogWindow> audioDialog;

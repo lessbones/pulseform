@@ -1,5 +1,124 @@
 # Pulseform developer handoff
 
+## Windows preview changes
+
+Format 9 stores the one-based loop start bar as `loopStartBar`. Playback
+runs over that absolute step range and earlier patterns start at Bar 1.
+The four bar buttons browse the complete pattern. The Loop Start selector
+chooses the first bar to play, and its valid choices depend on loop length.
+
+Format 8 supports ten independent track slots. The codec retains the original
+eight keys and adds `track9` and `track10`. Earlier formats populate only the
+original slots. Track indexes are independent of the instrument enum. New slots
+default to Sine Bass and Low Tom, with empty sequences.
+
+Format 7 adds Sine Bass, track Pitch Snap and an analog-style delay with a
+per-track send. Both send controls are compact rotary knobs and use the same
+automation path. The delay receives post-crusher stereo signal, with filtered
+and softened feedback, tempo divisions or free time, wow and ping-pong. Its
+fractional stereo delay line allocates in prepare only.
+
+Pitch Snap resolves tuned frequencies at note start and uses semitone intervals
+when transposing stored locks. Snap leaves the underlying lock values intact.
+Bass uses tenths of a Hz in the patch, defaults to C2 with Snap enabled, and
+releases the previous bass hit briefly when retriggered on the same track.
+
+The mixer and grid preview writes format 6. Pan and Plate Send step locks
+update smoothed track bus targets at every step, including rests. Pan locks
+use 0–200 in the file, centered at 100, while the track's base pan remains
+signed. The UI excludes Instability from editing and recording automation,
+and the codec still round-trips previously saved Instability locks. Stereo
+Width above 100% adds a high-passed all-pass side signal to centered sounds.
+The gain reduction readout tracks the deepest band plus limiter attenuation.
+
+Hold a pad's right button for ratchet entry. Drag vertically (32 px per count)
+or press a digit from 1 to 8, then release to apply. Esc cancels. Left drag
+paints or erases according to the starting pad. Ctrl on Windows or Command
+on macOS forces erase. Older ratchets above 8 remain playable.
+
+The stereo preview adds per-track pan after Crusher, stereo plate taps, and
+mid/side width before Tape and the linked master compressor. Crusher now has
+one Sound knob. The sidebar holds the output and master/plate controls plus
+the selected track send. The engine retains its mono render entry point.
+
+Format 5 stores pan, stereo width and a base-pitch reference per pitch lock.
+Formats 1–4 seed that reference from the loaded base so existing notes sound
+the same on load. Pitch always adjusts the base, while pitch locks are edited
+in the lane. Track slots keep their original JSON keys, including `tom` for
+slot 8. New patterns assign `block` to that slot. Existing `tom` modules use the
+legacy tom synth. Both Block and Claves use material-dependent modal resonance.
+
+
+The prior preview added `Crusher.h` (one persistent processor per track bus) and
+`Plate.h` (mono, four input all-passes plus an eight-line modulated FDN). Voice
+slots now store their track index so overlapping hits/ratchets reach the correct
+crusher and send. Delay vectors allocate only in `Engine::prepare`; rendering
+and parameter adoption remain allocation-free. Effects controls and output meter
+are grouped in a right sidebar. New track FX fields are not parameter-lock lanes.
+
+Step buttons now paint on mouse-down/drag. Their starting value determines the
+whole stroke; line/rectangle intersection fills skipped cells at fast pointer
+speeds. Playback Follow pauses during manual drawing. Ratchet text selects all
+on focus and after dialog entry. The right-click and Shift-click roles remain.
+
+The prior codec wrote format 4 and read 1–4. `Track` adds `crusherOn`, `crusherAge`,
+`crusherBits`, `crusherRate`, `reverbSend`; `Pattern` adds `reverbReturn`,
+`reverbDecay`, `reverbBrightness`. Crusher/sends default off for older files.
+Instability Rate now stores centihertz 1-25000 (0.01-250 Hz), initial 80. Imports
+of formats 1-3 multiply stored base/lock rate values by ten to preserve speed.
+The UI shows Hz and skews the rate control for useful low-rate resolution.
+
+Tests cover crusher bypass/quantisation/macro endpoints, bounded decaying plate
+responses at 8/44.1/96 kHz, brightness, zero sends, combined block-size invariance,
+new-field round-trip/clamping and legacy LFO base/lock migration. Windows UI was
+checked for reversible drag painting and focused, selected ratchet text. Current
+build is `out/Pulseform-effects-preview-Windows-x64`; its launcher reuses the
+preview session beside it in `out/ratchets-smoke-session`. A pre-update JSON is
+kept in `out/session-backups`.
+
+
+Latest additions: `Track::ratchets[64]` stores 1-32 repeats. Right-clicking a pad
+opens numeric entry. `Engine::advanceRatchets` uses a fixed schedule per track,
+subdivides the swung duration and carries fractional sample offsets. Stop clears
+pending repeats; mute/solo and hi-hat choke are applied at each sub-trigger.
+
+Tape Hiss is a separate deterministic filtered-noise generator after tape
+magnetisation; its level follows Tape Mix/master and defaults Off (-96 sentinel).
+`MasterCompressor.h` adds an original five-band soft-knee fixed preset with
+3 ms look-ahead sample-peak limiting. Dry and wet share the latency. The button
+is saved with the pattern. This is not Waves ARC/PLMixer or an exact factory
+preset; no true-peak, CD dither or quantization claims are made.
+
+The codec now writes version 3 and reads 1/2/3. Optional new fields are
+`tracks.<slot>.ratchets`, `tapeHiss` and `masterComp`. Legacy defaults are 1,
+Off and false. Core tests compare ratchets to independently scheduled triggers,
+cover hiss Off/mix/master/DC and verify compressor loudness, ceiling, smooth
+switching and callback-size independence. Codec tests cover version 2 migration
+and version 3 round-trip and clamping.
+
+
+The working checkout now has interchangeable track modules, Pitch on all modules,
+a per-track Instability page and master Tape drive/mix. The original `v0.1.0` tag
+and `out/Pulseform-v0.1.0-Windows-x64` build remain available.
+
+- `Track::module` selects synthesis independently of the stable track slot key.
+  `Track::setModule` keeps the sequence and mute/solo but resets patch and locks.
+- `instabilitySpecs()` defines shared controls. Oscillator time is integrated for
+  continuous pitch modulation; per-track LFO phase follows the sample clock.
+- `Tape.h` and `ChowHysteresis.h` implement the adapted scalar CHOW model; read
+  `THIRD_PARTY.md` and `CHOW-LICENSE.txt`. This compact resampler is not CHOW's
+  production oversampler; spectral/listening work at maximum drive is outstanding.
+- The prior preview wrote version 2; the latest codec writes 3 and accepts 1/2/3. Track keys remain the original stable
+  slot names; each version 2 track has a `module` identifier. New effect controls
+  and locks use stable IDs. Unknown modules/versions fail before replacing state.
+- `pulseform_pattern_file` tests migration, round-trip, validation and clamping.
+  Core tests cover all pitch/modulation destinations, eight kicks, hard tape
+  drive at 8/44.1/48/96 kHz, DC decay and callback block independence.
+- Windows build: `cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64`,
+  then `cmake --build build-windows --config Release --parallel 4` and
+  `ctest --test-dir build-windows -C Release --output-on-failure`.
+  Use the documented local JUCE source override if the archive fetch stalls.
+
 ## Resume here
 
 Clone the repo, build the standalone app using [README.md](README.md), then play the included **After Hours** pattern before making a change.
@@ -32,9 +151,11 @@ Pulseform is the working name. The project is an AGPL-3.0 native instrument with
 - The audio thread owns `Engine`, its clock and active hits. Snapshot adoption, rendering and triggering are bounded and allocation-free. Keep filesystem I/O, JUCE component calls, and heap allocation out of the callback.
 - An active `Hit` captures its patch when triggered. A step uses the track's base values plus its overrides. Editing a lock affects subsequent triggers. A lock on a quiet step stays available for when a hit is enabled there.
 - The audio thread reports its current step to the editor. Live recording writes knob movement and holds to the step visible at the editor's timer rate. The just-triggered hit already has its patch. Changes are audible on subsequent triggers, including the next loop. `Engine::advance` itself uses the sample clock and does not depend on UI timing.
-- The internal clock uses 16th notes. Swing offsets the odd/even pair around the straight division so a complete bar keeps its duration. Playback restarts at step 1, and stopping fades sequenced tails. The mix is currently mono and copied to the active device channels.
+- The internal clock uses 16th notes. Swing offsets the odd/even pair around the straight division so a complete bar keeps its duration. Playback restarts at the beginning of the chosen loop, and stopping fades sequenced tails. The engine renders to stereo and downmixes for a mono output device.
 
 ## Pattern compatibility
+
+The following describes the original version 1 format; see the preview changes above for version 2.
 
 Version 1 has `version`, `name`, `tempo`, `swing`, `volume`, `length` and `tracks`. Tracks are keyed by stable identifiers such as `closedHat`. A track has 64 booleans in `steps`, base controls in `params`, step overrides in `locks`, and boolean `mute` and `solo` flags. Each lock lane is keyed by a stable parameter identifier and then a **zero-based** step index. For example, `locks.sweep["63"]` is the sweep value at the UI's step 64.
 
@@ -58,13 +179,13 @@ On some macOS Command Line Tools installations the compiler may fail to find `<a
 export CPLUS_INCLUDE_PATH="$(xcrun --show-sdk-path)/usr/include/c++/v1"
 ```
 
-## DAW adapter work
+## VST3 instrument
 
-1. Add a JUCE `AudioProcessor` target with `juce_add_plugin` and build VST3 first. Keep the current standalone target usable while the plugin adapter is being developed. Put the `Engine` and pattern state in the processor so closing an editor cannot stop playback. Keep the standalone-only audio device manager outside the plugin.
-2. Extract the editor-to-engine controller from `Studio` before sharing the controls between app and plugin. Route host MIDI with sample offsets by rendering between events and calling `Engine::trigger` with a resolved patch. Define a stable default MIDI note map for the eight voices.
-3. Add an external clock path for a host-controlled sequencer. Use host tempo, beat position, play state and jumps to schedule in-block events. The current `setPlaying` resets the free-running clock and is suitable for standalone playback. Test variable blocks, tempo moves, seeks, loop restarts and offline rendering.
-4. Store versioned patterns in the plugin's state chunk. Assign stable host parameter IDs to base controls and define precedence between DAW automation, pattern locks and velocity. Keep processor state independent of the app's session directory.
-5. Add CLAP after the VST3 adapter shares the core cleanly. Evaluate a JUCE-to-CLAP wrapper or a thin adapter to the C++ engine, then run format validation and smoke tests in actual hosts.
+Enable `PULSEFORM_BUILD_VST3` to build `PulseformPlugin_VST3`. `PluginProcessor.cpp` owns the audio engine and `PluginSession.h` shares pattern snapshots and telemetry with the optional Studio editor. The audio callback uses a nonblocking snapshot read. The standalone device manager and session directory are used only in standalone mode. Host state uses the pattern codec and saves the host sync and sequencer arm settings alongside it.
+
+MIDI notes 36–45 map to the ten track slots, with sample-offset triggering and note velocity. Host Sync uses the host beat position and tempo to start or reposition the sequencer, including its selected loop start, swing and ratchets. The processor reports the mastering path’s look-ahead latency. Pulseform’s editor exposes the step automation lanes. DAW automation parameters and CLAP are potential extensions.
+
+The Windows `pulseform_vst3_smoke` CTest loads the built module through its VST3 factory. It checks editor attachment, stereo audio, MIDI timing, state round-trip and host transport with a loop starting at Bar 2.
 
 Sample playback is a separate voice-source extension. Load and decode off the audio thread, make the prepared buffer available at a block boundary and define missing-file behavior before extending the pattern schema. When expanding synthesis, useful candidates are band-limited squares for the cymbal bank and an optional editor for deeper modulation envelopes.
 
@@ -74,4 +195,4 @@ Sample playback is a separate voice-source extension. Load and decode off the au
 - Geonkick pairs a rendered waveform preview with enveloped oscillator and filter controls. Pulseform renders its scope from the same hit generator that drives playback and sweeps the crash filter from impact to tail. [Geonkick source](https://github.com/quamplex/geonkick) and [Geonkick guide](https://github.com/quamplex/geonkick/blob/main/doc/Geonkick_User_Guide.md)
 - Elastic Drums informed live knob recording, and Tempest informed per-hit control and the drum-focused workflow. [Elastic Drums](https://elasticinstruments.com/elasticdrums/) and [Sequential Tempest](https://sequential.com/product/tempest/)
 
-The DSP, presets, and interface in this repo are original implementations. JUCE is the build dependency.
+The voice DSP, presets and interface are original implementations. The master tape model adapts CHOW Tape DSP; see THIRD_PARTY.md. JUCE is the desktop build dependency.

@@ -6,7 +6,7 @@ namespace pulseform {
 
 class Hit {
 public:
-    void start(Voice, const Patch&, double sampleRate, std::uint32_t seed) noexcept;
+    void start(Voice, const Patch&, double sampleRate, std::uint32_t seed, double clockSeconds = 0.0, double phaseOffset = 0.0, bool snapPitch = false) noexcept;
     float next() noexcept;
     void choke() noexcept;
     bool isActive() const noexcept { return frame < length && chokeFrames != 0; }
@@ -38,8 +38,15 @@ private:
     float mix = 0.0f;
     float sweepAmount = 0.0f;
     float spreadSeconds = 0.0f;
+    double oscillatorTime = 0.0;
+    double lfoPhase = 0.0;
+    float amount = 0.0f;
+    float drift = 0.0f;
+    Lowpass wobbleLowpass;
     Lowpass lower;
     Lowpass upper;
+    struct Mode { float frequency = 0, gain = 0, decay = 1; };
+    std::array<Mode, 6> modes {};
     int frame = 0;
     int length = 0;
     int fadeFrames = 1;

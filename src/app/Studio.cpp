@@ -70,8 +70,53 @@ void trackColour(juce::Button& button, Colour colour)
     button.setColour(juce::TextButton::buttonOnColourId, colour);
 }
 
+String trackKnobReading(bool pan, int value)
+{
+    if (pan) {
+        if (value == 0) return "Center";
+        return String(std::abs(value)) + (value < 0 ? " L" : " R");
+    }
+    return value == 0 ? String("Off") : String(value) + "%";
+}
+
+const ParameterSpec& sendParameter(std::size_t send)
+{
+    return send == 0 ? reverbSendSpec() : delaySendSpec();
+}
+
+int pitchInput(const String& input, bool fine)
+{
+    const auto value = input.trim();
+    const auto first = juce::CharacterFunctions::toUpperCase(value[0]);
+    int note = -1;
+    switch (first) {
+        case 'C': note = 0; break;
+        case 'D': note = 2; break;
+        case 'E': note = 4; break;
+        case 'F': note = 5; break;
+        case 'G': note = 7; break;
+        case 'A': note = 9; break;
+        case 'B': note = 11; break;
+        default: break;
+    }
+    auto frequency = value.getDoubleValue();
+    if (note >= 0) {
+        int offset = 1;
+        if (value[offset] == '#' || value[offset] == 'b')
+            note += value[offset++] == '#' ? 1 : -1;
+        const auto octave = std::clamp(value.substring(offset).getIntValue(), -1, 9);
+        frequency = midiNoteHz(note + (octave + 1) * 12);
+    }
+    // Bound typed input before converting it to an integer.
+    if (!std::isfinite(frequency)) return 0;
+    return juce::roundToInt(std::clamp(frequency, 0.0, fine ? 3276.7 : 32767.0) * (fine ? 10.0 : 1.0));
+}
+
 String formatted(const ParameterSpec& param, int value)
 {
+    if (param.id == Parameter::pan) return trackKnobReading(true, value - 100);
+    if (param.unit == "0.1 Hz") return String(value * 0.1, 1) + " Hz";
+    if (param.id == Parameter::wobbleRate) return String(value * 0.01, 2) + " Hz";
     return String(value) + (param.unit.empty() ? String() : " " + text(param.unit));
 }
 
@@ -234,6 +279,17 @@ void Studio::StepButton::paintButton(Graphics& g, bool hover, bool down)
         g.setColour(darkInk.withAlpha(0.36f));
         g.fillRoundedRectangle(area.getCentreX() - 4.0f, area.getCentreY() - 1.0f, 8.0f, 2.0f, 1.0f);
     }
+    const auto ratchets = ratcheting ? ratchetPreview : visual.ratchets;
+    if (ratcheting || ratchets > 1) {
+        const auto divisions = std::min(ratchets, 8);
+        g.setColour((visual.hit ? darkInk : visual.colour).withAlpha(0.35f));
+        for (int i = 1; i < divisions; ++i) {
+            const auto x = area.getX() + area.getWidth() * float(i) / float(divisions);
+            g.drawVerticalLine(juce::roundToInt(x), area.getY() + 4, area.getBottom() - 4);
+        }
+        drawText(g, String(ratchets), getLocalBounds().reduced(3), 12.0f,
+                 visual.hit ? darkInk : visual.colour, true, Justification::centred);
+    }
     if (visual.locked) {
         g.setColour(visual.hit ? darkInk : visual.colour);
         g.fillEllipse(area.getRight() - 7.0f, area.getY() + 4.0f, 3.5f, 3.5f);
@@ -242,12 +298,69 @@ void Studio::StepButton::paintButton(Graphics& g, bool hover, bool down)
 
 void Studio::StepButton::mouseDown(const juce::MouseEvent& event)
 {
-    if (event.mods.isShiftDown() || event.mods.isPopupMenu()) {
+    if (event.mods.isPopupMenu()) {
+        grabKeyboardFocus();
+        if (onRatchetStart) onRatchetStart();
+        ratcheting = true;
+        ratchetEdited = false;
+        ratchetStart = visual.ratchets;
+        ratchetPreview = ratchetStart;
+        ratchetAnchor = ratchetOffset = 0;
+        repaint();
+    } else if (event.mods.isShiftDown()) {
         grabKeyboardFocus();
         if (onSelect) onSelect();
-    } else {
-        juce::TextButton::mouseDown(event);
+    } else if (event.mods.isLeftButtonDown()) {
+        grabKeyboardFocus();
+        painting = true;
+        if (onPaint) onPaint(event.getEventRelativeTo(getParentComponent()).getPosition(), true, event.mods.isCommandDown());
     }
+}
+
+void Studio::StepButton::mouseDrag(const juce::MouseEvent& event)
+{
+    if (ratcheting) {
+        ratchetOffset = event.getDistanceFromDragStartY();
+        // Each count gets a 32 px band, with a half-band dead zone at the start.
+        const auto delta = juce::roundToInt((ratchetAnchor - ratchetOffset) / 32.0);
+        const auto value = delta == 0 ? ratchetStart : std::clamp(std::min(ratchetStart, 8) + delta, 1, 8);
+        if (value != ratchetPreview) {
+            ratchetPreview = value;
+            ratchetEdited = true;
+            repaint();
+        }
+    } else if (painting && onPaint) {
+        onPaint(event.getEventRelativeTo(getParentComponent()).getPosition(), false, false);
+    }
+}
+
+void Studio::StepButton::mouseUp(const juce::MouseEvent&)
+{
+    painting = false;
+    if (!ratcheting) return;
+    ratcheting = false;
+    if (ratchetEdited && ratchetPreview != visual.ratchets && onRatchetCommit)
+        onRatchetCommit(ratchetPreview);
+    repaint();
+}
+
+bool Studio::StepButton::keyPressed(const juce::KeyPress& key)
+{
+    if (!ratcheting) return juce::TextButton::keyPressed(key);
+    const auto digit = key.getTextCharacter();
+    const auto code = key.getKeyCode();
+    if (code == juce::KeyPress::escapeKey) {
+        ratcheting = false;
+        repaint();
+    } else if ((digit >= '1' && digit <= '8')
+               || (code >= juce::KeyPress::numberPad1 && code <= juce::KeyPress::numberPad8)) {
+        ratchetStart = ratchetPreview = digit >= '1' && digit <= '8'
+            ? static_cast<int>(digit - '0') : code - juce::KeyPress::numberPad1 + 1;
+        ratchetAnchor = ratchetOffset;
+        ratchetEdited = true;
+        repaint();
+    }
+    return true;
 }
 
 Studio::Lane::Lane(Studio& owner) : studio(owner)
@@ -262,18 +375,23 @@ void Studio::Lane::paint(Graphics& g)
     const auto colour = studio.voiceColour();
     const auto& track = studio.selectedTrack();
     const auto& param = studio.laneParameter();
-    const auto normalized = [&param](int value) {
-        return static_cast<float>(value - param.minimum) / static_cast<float>(param.maximum - param.minimum);
+    const bool noteScale = param.id == Parameter::pitch && track.pitchSnap;
+    const auto normalized = [&param, noteScale](int value) {
+        if (noteScale) {
+            const auto bounded = std::clamp(value, param.minimum, param.maximum);
+            return std::log(float(bounded) / param.minimum) / std::log(float(param.maximum) / param.minimum);
+        }
+        return std::clamp(static_cast<float>(value - param.minimum) / static_cast<float>(param.maximum - param.minimum), 0.0f, 1.0f);
     };
     const auto first = studio.page * stepsPerBar;
     const auto baseline = static_cast<float>(graph.getBottom() - 4);
     const auto visibleHeight = static_cast<float>(graph.getHeight() - 8);
-    const auto baseY = baseline - visibleHeight * normalized(track.base[index(param.id)]);
+    const auto baseY = baseline - visibleHeight * normalized(track.baseValue(param.id));
 
     for (int i = 0; i < stepsPerBar; ++i) {
         const auto step = first + i;
         const auto cell = column(graph, i, stepsPerBar).reduced(2, 1);
-        const auto value = track.locks[static_cast<std::size_t>(step)][index(param.id)];
+        const auto value = track.lockValue(param.id, step);
         const auto selected = step == studio.selectedStep;
         const auto playing = step == studio.playhead;
         rounded(g, cell.toFloat(), playing ? lilac.withAlpha(0.20f) : surface,
@@ -283,9 +401,12 @@ void Studio::Lane::paint(Graphics& g)
         g.drawHorizontalLine(juce::roundToInt(baseY), static_cast<float>(cell.getX() + 3), static_cast<float>(cell.getRight() - 3));
 
         if (value != unlocked) {
-            const auto height = std::max(2.0f, visibleHeight * normalized(value));
+            const auto origin = param.id == Parameter::pan ? baseline - visibleHeight * 0.5f : baseline;
+            const auto target = baseline - visibleHeight * normalized(value);
+            const auto top = std::min(origin, target);
+            const auto height = std::max(2.0f, std::abs(origin - target));
             g.setColour(colour.withAlpha(track.hits[static_cast<std::size_t>(step)] ? 0.95f : 0.50f));
-            g.fillRoundedRectangle(static_cast<float>(cell.getX() + 3), baseline - height,
+            g.fillRoundedRectangle(static_cast<float>(cell.getX() + 3), top,
                 static_cast<float>(std::max(2, cell.getWidth() - 6)), height, 2.0f);
         }
 
@@ -309,7 +430,10 @@ void Studio::Lane::write(juce::Point<float> position)
     const auto i = std::clamp(static_cast<int>(position.x * stepsPerBar / static_cast<float>(getWidth())), 0, stepsPerBar - 1);
     const auto normalized = std::clamp(1.0f - (position.y - 4.0f) / graphHeight, 0.0f, 1.0f);
     const auto& param = studio.laneParameter();
-    const auto value = param.minimum + juce::roundToInt(normalized * static_cast<float>(param.maximum - param.minimum));
+    const bool noteScale = param.id == Parameter::pitch && studio.selectedTrack().pitchSnap;
+    const auto value = noteScale
+        ? juce::roundToInt(param.minimum * std::pow(float(param.maximum) / param.minimum, normalized))
+        : param.minimum + juce::roundToInt(normalized * static_cast<float>(param.maximum - param.minimum));
     const auto first = studio.page * stepsPerBar;
     if (lastColumn >= 0 && std::abs(i - lastColumn) > 1) {
         const auto direction = i > lastColumn ? 1 : -1;
@@ -327,20 +451,30 @@ void Studio::Lane::write(juce::Point<float> position)
     studio.lockValue(first + i, erasing ? std::nullopt : std::optional<int>(value));
 }
 
-Studio::Studio()
+Studio::Studio(PluginSession* hosted)
+    : plugin(hosted), standalone(hosted ? nullptr : std::make_unique<StandaloneAudio>()),
+      playback(hosted ? hosted->playback : localPlayback)
 {
     setLookAndFeel(&theme);
     setOpaque(true);
     setWantsKeyboardFocus(true);
 
-    const auto session = appData().getChildFile("current-pattern.json");
-    if (session.existsAsFile() && session.getSize() < 1024 * 1024) {
-        PatternDocument restored;
-        if (parsePattern(session.loadFileAsString(), restored).wasOk()) document = std::move(restored);
+    if (plugin != nullptr) {
+        auto restored = plugin->snapshot();
+        document = std::move(restored.document);
+        restoreRevision = restored.restoreRevision;
+    } else {
+        const auto session = appData().getChildFile("current-pattern.json");
+        if (session.existsAsFile() && session.getSize() < 1024 * 1024) {
+            PatternDocument restored;
+            if (parsePattern(session.loadFileAsString(), restored).wasOk()) document = std::move(restored);
+        }
     }
+    page = document.pattern.loopStartBar;
+    selectedStep = document.pattern.loopStartStep();
 
     for (auto* button : { &playButton, &stopButton, &newButton, &importButton, &exportButton, &audioButton,
-                          &followButton, &hitButton, &recordButton, &clearButton }) {
+                          &followButton, &hitButton, &recordButton, &clearButton, &soundPageButton, &instabilityPageButton, &masterCompButton, &pitchSnapButton, &pingPongButton }) {
         addAndMakeVisible(*button);
         button->setMouseClickGrabsKeyboardFocus(false);
     }
@@ -353,13 +487,24 @@ Studio::Studio()
     trackColour(playButton, accent.brighter(0.23f));
     trackColour(recordButton, accent);
     exportButton.setColour(juce::TextButton::textColourOffId, lilac);
-    playButton.onClick = [this] { setTransport(!wantsPlayback.load()); };
+    playButton.onClick = [this] { setTransport(!playback.playing.load()); };
     stopButton.onClick = [this] { setTransport(false); };
     newButton.onClick = [this] { showNewMenu(); };
     importButton.onClick = [this] { openPattern(); };
     exportButton.onClick = [this] { exportPattern(); };
-    audioButton.onClick = [this] { openAudioSettings(); };
-    hitButton.onClick = [this] { audition(selectedVoice); };
+    if (plugin != nullptr) {
+        audioButton.setButtonText("Host Sync");
+        audioButton.setTooltip("Follow the DAW tempo and transport. Turn off to use Pulseform's transport.");
+        audioButton.setClickingTogglesState(true);
+        trackColour(audioButton, lilac);
+        audioButton.onClick = [this] {
+            plugin->setSync(audioButton.getToggleState());
+            syncTransport();
+        };
+    } else {
+        audioButton.onClick = [this] { openAudioSettings(); };
+    }
+    hitButton.onClick = [this] { audition(selectedTrackIndex); };
     followButton.setClickingTogglesState(true);
     followButton.setToggleState(true, juce::dontSendNotification);
     followButton.setTooltip("Follow playback across all bars. Selecting a bar pauses follow.");
@@ -375,18 +520,34 @@ Studio::Studio()
         syncVoice();
         syncLane();
     };
+    soundPageButton.onClick = [this] {
+        instabilityPage = false; draggedKnob.reset(); syncVoice(); resized(); repaint();
+    };
+    instabilityPageButton.onClick = [this] {
+        instabilityPage = true; draggedKnob.reset(); syncVoice(); resized(); repaint();
+    };
+    pitchSnapButton.setTitle("Snap pitch to piano notes");
+    pitchSnapButton.setTooltip("Snap Pitch to piano notes. Turn off to edit in Hz.");
+    pitchSnapButton.setClickingTogglesState(true);
+    trackColour(pitchSnapButton, lilac);
+    pitchSnapButton.onClick = [this] {
+        selectedTrack().pitchSnap = pitchSnapButton.getToggleState();
+        syncVoice();
+        syncLane();
+        change(true);
+    };
     clearButton.onClick = [this] { lockValue(selectedStep, std::nullopt); };
 
-    for (std::size_t voice = 0; voice < voiceCount; ++voice) {
-        const auto id = voiceAt(voice);
-        auto& strip = strips[voice];
-        strip.name.setButtonText(text(spec(id).name));
+    for (std::size_t id = 0; id < trackCount; ++id) {
+        const auto initialVoice = document.pattern.tracks[id].module;
+        auto& strip = strips[id];
+        strip.name.setButtonText(text(spec(initialVoice).name));
         strip.name.setComponentID("track");
-        strip.name.setTooltip("Edit the " + text(spec(id).name) + " synth.");
-        trackColour(strip.name, Colour(0xff000000u | spec(id).colour));
+        strip.name.setTooltip("Edit the " + text(spec(initialVoice).name) + " synth.");
+        trackColour(strip.name, Colour(0xff000000u | spec(initialVoice).colour));
         strip.name.setColour(juce::TextButton::textColourOnId, ink);
         strip.name.onClick = [this, id] { select(id, selectedStep); };
-        strip.audition.setTitle("Audition " + text(spec(id).name));
+        strip.audition.setTitle("Audition " + text(spec(initialVoice).name));
         strip.audition.setTooltip(strip.audition.getTitle());
         strip.audition.onClick = [this, id] {
             select(id, selectedStep);
@@ -394,20 +555,20 @@ Studio::Studio()
         };
         strip.mute.setClickingTogglesState(true);
         strip.solo.setClickingTogglesState(true);
-        strip.mute.setTitle("Mute " + text(spec(id).name));
-        strip.solo.setTitle("Solo " + text(spec(id).name));
+        strip.mute.setTitle("Mute " + text(spec(initialVoice).name));
+        strip.solo.setTitle("Solo " + text(spec(initialVoice).name));
         strip.mute.setTooltip(strip.mute.getTitle());
         strip.solo.setTooltip(strip.solo.getTitle());
         trackColour(strip.mute, accent);
         trackColour(strip.solo, lilac);
-        strip.mute.onClick = [this, voice] {
-            auto& flag = document.pattern.tracks[voice].mute;
+        strip.mute.onClick = [this, id] {
+            auto& flag = document.pattern.tracks[id].mute;
             flag = !flag;
             syncGrid();
             change();
         };
-        strip.solo.onClick = [this, voice] {
-            auto& flag = document.pattern.tracks[voice].solo;
+        strip.solo.onClick = [this, id] {
+            auto& flag = document.pattern.tracks[id].solo;
             flag = !flag;
             syncGrid();
             change();
@@ -421,11 +582,27 @@ Studio::Studio()
             addAndMakeVisible(step);
             step.setMouseClickGrabsKeyboardFocus(false);
             step.setClickingTogglesState(true);
-            step.setTooltip("Toggle hit. Shift-click or right-click to select the step for automation.");
+            step.setTooltip("Drag a lit pad to erase or an empty pad to paint. Hold the right button and drag vertically or press 1-8 for ratchets.");
             step.onSelect = [this, id, i] { select(id, page * stepsPerBar + i); };
+            step.onRatchetStart = [this, id, i] {
+                ratchetStep = page * stepsPerBar + i;
+                if (playback.playing.load()) followButton.setToggleState(false, juce::dontSendNotification);
+                select(id, ratchetStep);
+            };
+            step.onRatchetCommit = [this, id](int count) {
+                auto& track = document.pattern.tracks[id];
+                const auto at = static_cast<std::size_t>(ratchetStep);
+                track.ratchets[at] = static_cast<std::uint8_t>(count);
+                if (count > 1) track.hits[at] = true;
+                syncGrid();
+                change();
+            };
+            step.onPaint = [this](juce::Point<int> position, bool start, bool erase) {
+                paintSteps(position, start, erase);
+            };
             step.onClick = [this, id, i] {
                 const auto stepNumber = page * stepsPerBar + i;
-                auto& hit = document.pattern.tracks[index(id)].hits[static_cast<std::size_t>(stepNumber)];
+                auto& hit = document.pattern.tracks[id].hits[static_cast<std::size_t>(stepNumber)];
                 hit = !hit;
                 select(id, stepNumber);
                 change();
@@ -439,19 +616,45 @@ Studio::Studio()
         button.setMouseClickGrabsKeyboardFocus(false);
         button.setButtonText("Bar " + String(i + 1));
         button.onClick = [this, i] {
-            if (wantsPlayback.load()) followButton.setToggleState(false, juce::dontSendNotification);
+            if (playback.playing.load()) followButton.setToggleState(false, juce::dontSendNotification);
             selectBar(i);
         };
     }
 
-    for (auto* dropdown : { &length, &parameter }) addAndMakeVisible(*dropdown);
-    length.setTitle("Pattern length");
+    for (auto* dropdown : { &length, &loopStart, &parameter, &module }) addAndMakeVisible(*dropdown);
+    module.setTitle("Drum module for selected track");
+    module.setTooltip("Load any module into this track. Resets its sound and automation; keeps steps, mute and solo.");
+    for (std::size_t i = 0; i < moduleCount; ++i)
+        module.addItem(text(spec(voiceAt(i)).name), static_cast<int>(i) + 1);
+    module.onChange = [this] {
+        if (module.getSelectedId() <= 0) return;
+        const auto next = voiceAt(static_cast<std::size_t>(module.getSelectedId() - 1));
+        if (next == selectedModule()) return;
+        draggedKnob.reset();
+        selectedTrack().setModule(next);
+        laneId = Parameter::pitch;
+        syncVoice(); syncGrid(); syncLane(); resized(); change(true); repaint();
+    };
+    length.setTitle("Loop length");
     for (int bars = 1; bars <= maxSteps / stepsPerBar; ++bars)
         length.addItem(String(bars * stepsPerBar) + " steps", bars);
     length.onChange = [this] {
         if (length.getSelectedId() <= 0) return;
-        document.pattern.length = length.getSelectedId() * stepsPerBar;
-        selectBar(page);
+        document.pattern.setLoop(document.pattern.loopStartBar, length.getSelectedId() * stepsPerBar);
+        syncLoopControls();
+        syncGrid();
+        change();
+    };
+    loopStart.setTitle("Loop start bar");
+    loopStart.setTooltip("Choose the first bar of the loop. Use the bar buttons to browse the grid.");
+    for (int bar = 1; bar <= barCount; ++bar)
+        loopStart.addItem("Start Bar " + String(bar), bar);
+    loopStart.onChange = [this] {
+        const auto bar = loopStart.getSelectedId();
+        if (bar <= 0) return;
+        document.pattern.setLoop(bar - 1, document.pattern.length);
+        syncLoopControls();
+        selectBar(document.pattern.loopStartBar);
         change();
     };
     parameter.setTitle("Automation parameter");
@@ -461,11 +664,96 @@ Studio::Studio()
         syncLane();
     };
 
-    for (auto* slider : { &tempo, &swing, &volume, &lockEditor }) {
+    for (auto* slider : { &tempo, &swing, &volume, &lockEditor, &tapeDrive, &tapeMix, &tapeHiss, &reverbReturn, &reverbDecay, &reverbBrightness, &stereoWidth, &delayReturn, &delayTime, &delayFeedback, &delayTone, &delayWow }) {
         slider->setSliderStyle(juce::Slider::LinearHorizontal);
         slider->setTextBoxStyle(juce::Slider::TextBoxRight, false, 44, 25);
         addAndMakeVisible(*slider);
     }
+    reverbReturn.setTitle("Plate return percentage");
+    reverbReturn.setTooltip("Overall level of the shared plate reverb.");
+    reverbReturn.setRange(0, 100, 1); reverbReturn.setTextValueSuffix("%");
+    reverbDecay.setTitle("Plate decay in milliseconds");
+    reverbDecay.setRange(300, 6000, 10); reverbDecay.setTextValueSuffix(" ms");
+    reverbDecay.setTextBoxStyle(juce::Slider::TextBoxRight, false, 65, 23);
+    reverbBrightness.setTitle("Plate brightness percentage");
+    reverbBrightness.setTooltip("High-frequency damping: dark and soft to bright and metallic.");
+    reverbBrightness.setRange(0, 100, 1); reverbBrightness.setTextValueSuffix("%");
+    stereoWidth.setTitle("Master stereo width");
+    stereoWidth.setTooltip("Stereo expander: 0% mono, 100% natural width, up to 400% with additional spread on centered sounds.");
+    stereoWidth.setRange(0, 400, 1);
+    stereoWidth.setSkewFactorFromMidPoint(150);
+    stereoWidth.setTextValueSuffix("%");
+    stereoWidth.setDoubleClickReturnValue(true, 100);
+    stereoWidth.onValueChange = [this] {
+        document.pattern.stereoWidth = juce::roundToInt(stereoWidth.getValue());
+        change();
+    };
+    reverbReturn.setDoubleClickReturnValue(true, 35);
+    reverbDecay.setDoubleClickReturnValue(true, 1800);
+    reverbBrightness.setDoubleClickReturnValue(true, 60);
+    reverbReturn.onValueChange = [this] { document.pattern.reverbReturn = juce::roundToInt(reverbReturn.getValue()); change(); };
+    reverbDecay.onValueChange = [this] { document.pattern.reverbDecay = juce::roundToInt(reverbDecay.getValue()); change(); };
+    reverbBrightness.onValueChange = [this] { document.pattern.reverbBrightness = juce::roundToInt(reverbBrightness.getValue()); change(); };
+    const auto configureDelay = [this](juce::Slider& slider, const String& name, int lo, int hi, int initial,
+                                       const String& suffix, int Pattern::* field) {
+        slider.setTitle(name);
+        slider.setRange(lo, hi, 1);
+        slider.setDoubleClickReturnValue(true, initial);
+        slider.setTextValueSuffix(suffix);
+        slider.onValueChange = [this, &slider, field] {
+            document.pattern.*field = juce::roundToInt(slider.getValue());
+            change();
+        };
+    };
+    configureDelay(delayReturn, "Delay return", 0, 100, 45, "%", &Pattern::delayReturn);
+    configureDelay(delayTime, "Free delay time", 20, 2000, 300, " ms", &Pattern::delayMilliseconds);
+    configureDelay(delayFeedback, "Delay feedback", 0, 92, 42, "%", &Pattern::delayFeedback);
+    configureDelay(delayTone, "Delay tone", 0, 100, 55, "%", &Pattern::delayTone);
+    configureDelay(delayWow, "Delay wow", 0, 100, 14, "%", &Pattern::delayWow);
+    delayTime.setTextBoxStyle(juce::Slider::TextBoxRight, false, 65, 23);
+    delayTone.setTooltip("Darkens or brightens the repeats.");
+    delayWow.setTooltip("Adds slow pitch movement to the repeats.");
+    addAndMakeVisible(delayDivision);
+    delayDivision.setTitle("Delay time division");
+    const std::array divisions { "Free time", "1/16", "1/8 triplet", "1/8", "1/8 dotted", "1/4", "1/2" };
+    for (std::size_t i = 0; i < divisions.size(); ++i)
+        delayDivision.addItem(divisions[i], static_cast<int>(i) + 1);
+    delayDivision.onChange = [this] {
+        document.pattern.delayDivision = delayDivision.getSelectedId() - 1;
+        syncDelayControls();
+        change();
+    };
+    pingPongButton.setTitle("Delay ping-pong");
+    pingPongButton.setClickingTogglesState(true);
+    trackColour(pingPongButton, lilac);
+    pingPongButton.onClick = [this] { document.pattern.delayPingPong = pingPongButton.getToggleState(); change(); };
+    masterCompButton.setTitle("Master compressor on or off");
+    masterCompButton.setTooltip("One-button mastering: clean multiband compression, automatic makeup and peak limiting. Click to compare.");
+    masterCompButton.setClickingTogglesState(true);
+    trackColour(masterCompButton, lilac);
+    masterCompButton.onClick = [this] {
+        document.pattern.masterComp = masterCompButton.getToggleState();
+        change();
+    };
+    tapeHiss.setTitle("Master Tape hiss floor in dB");
+    tapeHiss.setTooltip("Tape hiss floor: Off to -24 dBFS. Follows Tape Mix and master volume, even when stopped.");
+    tapeHiss.setRange(-96, -24, 1);
+    tapeHiss.setDoubleClickReturnValue(true, -96);
+    tapeHiss.textFromValueFunction = [](double value) { return value <= -96 ? String("Off") : String(juce::roundToInt(value)) + " dB"; };
+    tapeHiss.valueFromTextFunction = [](const String& value) { return value.containsIgnoreCase("off") ? -96.0 : value.getDoubleValue(); };
+    tapeHiss.onValueChange = [this] { document.pattern.tapeHiss = juce::roundToInt(tapeHiss.getValue()); change(); };
+    tapeDrive.setTitle("Master Tape drive in dB");
+    tapeDrive.setTooltip("Drive the tape hysteresis model up to +36 dB. Use Tape mix to blend it in.");
+    tapeMix.setTitle("Master Tape mix percentage");
+    tapeMix.setTooltip("Blend in the tape recording stage. Zero bypasses tape colour; output protection remains active.");
+    tapeDrive.setRange(0, 36, 1);
+    tapeMix.setRange(0, 100, 1);
+    tapeDrive.setTextValueSuffix(" dB");
+    tapeMix.setTextValueSuffix("%");
+    tapeDrive.setDoubleClickReturnValue(true, 0);
+    tapeMix.setDoubleClickReturnValue(true, 0);
+    tapeDrive.onValueChange = [this] { document.pattern.tapeDrive = juce::roundToInt(tapeDrive.getValue()); change(); };
+    tapeMix.onValueChange = [this] { document.pattern.tapeMix = juce::roundToInt(tapeMix.getValue()); change(); };
     tempo.setTitle("Tempo in beats per minute");
     swing.setTitle("Swing percentage");
     volume.setTitle("Master volume percentage");
@@ -502,8 +790,43 @@ Studio::Studio()
         control.dial.onDragStart = [this, knob] { draggedKnob = knob; };
         control.dial.onDragEnd = [this] {
             draggedKnob.reset();
-            if (recording && wantsPlayback.load()) syncVoice();
+            if (recording && playback.playing.load() && !instabilityPage) syncVoice();
         };
+    }
+
+    for (std::size_t i = 0; i < sendKnobs.size(); ++i) {
+        auto& knob = sendKnobs[i];
+        const auto& spec = sendParameter(i);
+        knob.dial.setSliderStyle(juce::Slider::RotaryVerticalDrag);
+        knob.dial.setRotaryParameters(tau * 0.625f, tau * 1.375f, true);
+        knob.dial.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+        knob.dial.setMouseDragSensitivity(145);
+        knob.dial.setTitle(text(spec.label));
+        knob.dial.setTooltip(text(spec.help));
+        knob.dial.setRange(spec.minimum, spec.maximum, 1);
+        knob.dial.setDoubleClickReturnValue(true, 0);
+        configureLabel(knob.caption, 11.5f, soft, true);
+        configureLabel(knob.reading, 11.5f, ink);
+        knob.caption.setText(i == 0 ? "Plate" : "Delay", juce::dontSendNotification);
+        addAndMakeVisible(knob.dial);
+        addAndMakeVisible(knob.caption);
+        addAndMakeVisible(knob.reading);
+        knob.dial.onValueChange = [this, i] {
+            auto& send = sendKnobs[i];
+            const auto id = sendParameter(i).id;
+            const auto value = juce::roundToInt(send.dial.getValue());
+            send.reading.setText(String(value) + "%", juce::dontSendNotification);
+            if (recording && playback.playing.load() && playback.step.load() >= 0) {
+                recordValue(id, value);
+                return;
+            }
+            auto& track = selectedTrack();
+            (id == Parameter::reverbSend ? track.reverbSend : track.delaySend) = value;
+            if (laneId == id) syncLane();
+            change();
+        };
+        knob.dial.onDragStart = [this, i] { draggedSend = i; };
+        knob.dial.onDragEnd = [this] { draggedSend.reset(); syncTrackEffects(); };
     }
 
     configureLabel(patternName, 13.0f, ink, true);
@@ -524,11 +847,14 @@ Studio::Studio()
     addAndMakeVisible(lane);
 
     syncSession();
-    unsent = !mailbox.submit(document.pattern);
-    auto audioState = juce::XmlDocument::parse(appData().getChildFile("audio-device.xml"));
-    audioError = devices.initialise(0, 2, audioState.get(), true);
-    devices.addAudioCallback(this);
-    if (audioError.isNotEmpty()) status(audioError, true);
+    if (standalone) {
+        unsent = !standalone->mailbox.submit(document.pattern);
+        auto audioState = juce::XmlDocument::parse(appData().getChildFile("audio-device.xml"));
+        audioError = standalone->devices.initialise(0, 2, audioState.get(), true);
+        standalone->devices.addAudioCallback(this);
+        if (audioError.isNotEmpty()) status(audioError, true);
+    }
+    syncTransport();
     startTimerHz(60);
 }
 
@@ -537,10 +863,12 @@ Studio::~Studio()
     stopTimer();
     if (audioDialog != nullptr) delete audioDialog.getComponent();
     chooser.reset();
-    devices.removeAudioCallback(this);
-    if (sessionDirty) saveSession();
-    if (auto deviceState = devices.createStateXml(); deviceState && appData().createDirectory().wasOk())
-        deviceState->writeTo(appData().getChildFile("audio-device.xml"));
+    if (standalone) {
+        standalone->devices.removeAudioCallback(this);
+        if (sessionDirty) saveSession();
+        if (auto deviceState = standalone->devices.createStateXml(); deviceState && appData().createDirectory().wasOk())
+            deviceState->writeTo(appData().getChildFile("audio-device.xml"));
+    }
     setLookAndFeel(nullptr);
 }
 
@@ -549,17 +877,19 @@ void Studio::resized()
     auto area = getLocalBounds().reduced(24, 16);
     headerArea = area.removeFromTop(49);
     area.removeFromTop(12);
+    footerArea = area.removeFromBottom(23);
+    effectsArea = area.removeFromRight(278);
+    area.removeFromRight(14);
     transportArea = area.removeFromTop(68);
     area.removeFromTop(14);
-    footerArea = area.removeFromBottom(23);
-    gridArea = area.removeFromTop(std::clamp(getHeight() * 42 / 100, 304, 435));
+    gridArea = area.removeFromTop(std::clamp(getHeight() * 46 / 100, 340, 470));
     area.removeFromTop(14);
     automationArea = area.removeFromRight(area.getWidth() * 41 / 100);
     area.removeFromRight(14);
     voiceArea = area;
 
     auto fileTools = headerArea.withSizeKeepingCentre(headerArea.getWidth(), 32);
-    audioButton.setBounds(fileTools.removeFromRight(65));
+    audioButton.setBounds(fileTools.removeFromRight(plugin ? 88 : 65));
     fileTools.removeFromRight(8);
     exportButton.setBounds(fileTools.removeFromRight(77));
     fileTools.removeFromRight(8);
@@ -567,25 +897,55 @@ void Studio::resized()
     fileTools.removeFromRight(8);
     newButton.setBounds(fileTools.removeFromRight(57));
 
+    auto fx = effectsArea.reduced(14, 12);
+    fx.removeFromTop(28);
+    meterArea = fx.removeFromTop(45);
+    const auto placeFx = [&fx](juce::Slider& slider, juce::Rectangle<int>& labelArea) {
+        labelArea = fx.removeFromTop(36);
+        slider.setBounds(labelArea.withTrimmedTop(13).withTrimmedBottom(1));
+    };
+    placeFx(volume, volumeArea);
+    fx.removeFromTop(4);
+    masterCompButton.setBounds(fx.removeFromTop(29));
+    reductionArea = fx.removeFromTop(34);
+    placeFx(stereoWidth, stereoWidthArea);
+    fx.removeFromTop(10);
+    placeFx(tapeDrive, tapeDriveArea);
+    placeFx(tapeMix, tapeMixArea);
+    placeFx(tapeHiss, tapeHissArea);
+    fx.removeFromTop(8);
+    plateTitleArea = fx.removeFromTop(24);
+    placeFx(reverbReturn, reverbReturnArea);
+    placeFx(reverbDecay, reverbDecayArea);
+    placeFx(reverbBrightness, reverbBrightnessArea);
+    fx.removeFromTop(8);
+    delayTitleArea = fx.removeFromTop(24);
+    auto delayModeRow = fx.removeFromTop(27);
+    pingPongButton.setBounds(delayModeRow.removeFromRight(96));
+    delayDivision.setBounds(delayModeRow.withTrimmedRight(6));
+    placeFx(delayReturn, delayReturnArea);
+    placeFx(delayTime, delayTimeArea);
+    placeFx(delayFeedback, delayFeedbackArea);
+    placeFx(delayTone, delayToneArea);
+    placeFx(delayWow, delayWowArea);
+
     auto transport = transportArea.reduced(16, 11);
     auto transportButtons = transport.removeFromLeft(183).withSizeKeepingCentre(183, 37);
     playButton.setBounds(transportButtons.removeFromLeft(106));
     transportButtons.removeFromLeft(8);
     stopButton.setBounds(transportButtons);
     transport.removeFromLeft(23);
-    meterArea = transport.removeFromRight(std::clamp(transport.getWidth() / 5, 84, 155));
-    transport.removeFromRight(18);
-    const auto transportWidth = transport.getWidth() / 3;
+    const auto transportWidth = transport.getWidth() / 2;
     tempoArea = transport.removeFromLeft(transportWidth).withTrimmedRight(12);
-    swingArea = transport.removeFromLeft(transportWidth).withTrimmedRight(12);
-    volumeArea = transport;
+    swingArea = transport;
     tempo.setBounds(tempoArea.withTrimmedTop(17));
     swing.setBounds(swingArea.withTrimmedTop(17));
-    volume.setBounds(volumeArea.withTrimmedTop(17));
 
     auto grid = gridArea.reduced(15, 12);
     auto gridTools = grid.removeFromTop(32);
     length.setBounds(gridTools.removeFromRight(102).reduced(0, 1));
+    gridTools.removeFromRight(8);
+    loopStart.setBounds(gridTools.removeFromRight(115).reduced(0, 1));
     gridTools.removeFromRight(8);
     followButton.setBounds(gridTools.removeFromRight(60).reduced(0, 1));
     gridTools.removeFromRight(9);
@@ -601,8 +961,8 @@ void Studio::resized()
 
     for (std::size_t voice = 0; voice < strips.size(); ++voice) {
         auto& strip = strips[voice];
-        const auto y = rows.getY() + rows.getHeight() * static_cast<int>(voice) / static_cast<int>(voiceCount);
-        const auto nextY = rows.getY() + rows.getHeight() * static_cast<int>(voice + 1) / static_cast<int>(voiceCount);
+        const auto y = rows.getY() + rows.getHeight() * static_cast<int>(voice) / static_cast<int>(trackCount);
+        const auto nextY = rows.getY() + rows.getHeight() * static_cast<int>(voice + 1) / static_cast<int>(trackCount);
         auto row = rows.withTop(y).withBottom(nextY).reduced(0, 2);
         strip.audition.setBounds(row.removeFromLeft(25).reduced(0, 1));
         row.removeFromLeft(5);
@@ -620,11 +980,26 @@ void Studio::resized()
     }
 
     auto voice = voiceArea.reduced(16, 13);
-    hitButton.setBounds(voice.removeFromTop(32).removeFromRight(95));
+    auto voiceHeader = voice.removeFromTop(32);
+    hitButton.setBounds(voiceHeader.removeFromRight(85));
+    voiceHeader.removeFromRight(7);
+    auto sendArea = voiceHeader.removeFromRight(142);
+    for (auto& knob : sendKnobs) {
+        auto cell = sendArea.removeFromLeft(71);
+        knob.dial.setBounds(cell.removeFromLeft(34));
+        knob.caption.setBounds(cell.removeFromTop(16));
+        knob.reading.setBounds(cell);
+    }
+    voiceHeader.removeFromRight(8);
+    module.setBounds(voiceHeader.removeFromLeft(std::clamp(voiceHeader.getWidth() - 180, 69, 150)));
+    voiceHeader.removeFromLeft(7);
+    soundPageButton.setBounds(voiceHeader.removeFromLeft(65));
+    voiceHeader.removeFromLeft(4);
+    instabilityPageButton.setBounds(voiceHeader.removeFromLeft(104));
     voice.removeFromTop(25);
     auto controls = voice.removeFromBottom(std::clamp(voice.getHeight() * 57 / 100, 75, 142));
     scopeArea = voice.withTrimmedBottom(9);
-    const auto controlsInUse = static_cast<int>(spec(selectedVoice).parameters.size());
+    const auto controlsInUse = static_cast<int>(knobParameters().size()) + (instabilityPage ? 0 : 2);
     for (int i = 0; i < controlsInUse; ++i) {
         auto bounds = column(controls, i, controlsInUse);
         auto& control = knobs[static_cast<std::size_t>(i)];
@@ -634,7 +1009,10 @@ void Studio::resized()
     }
 
     auto automation = automationArea.reduced(14, 13);
-    recordButton.setBounds(automation.removeFromTop(32).removeFromRight(89));
+    auto automationHeader = automation.removeFromTop(32);
+    recordButton.setBounds(automationHeader.removeFromRight(89));
+    automationHeader.removeFromRight(7);
+    pitchSnapButton.setBounds(automationHeader.removeFromRight(58));
     automation.removeFromTop(5);
     auto selector = automation.removeFromTop(28);
     parameter.setBounds(selector.removeFromLeft(std::min(133, selector.getWidth() * 2 / 5)));
@@ -655,13 +1033,42 @@ void Studio::paint(Graphics& g)
     drawText(g, "Pulseform", brand.removeFromTop(29), 26.0f, ink, true);
     caption(g, "DRUM SYNTHESIZER", brand.removeFromTop(15));
 
-    for (const auto section : { transportArea, gridArea, voiceArea, automationArea })
+    for (const auto section : { transportArea, gridArea, voiceArea, automationArea, effectsArea })
         rounded(g, section.toFloat(), panel, border, 11.0f);
 
+    drawText(g, "Effects / Output", effectsArea.reduced(14, 12).withHeight(26), 18.0f, ink, true);
+    drawText(g, "Plate", plateTitleArea, 15.0f, lilac, true);
+    caption(g, "RETURN", reverbReturnArea.withHeight(13));
+    caption(g, "DECAY", reverbDecayArea.withHeight(13));
+    caption(g, "BRIGHTNESS", reverbBrightnessArea.withHeight(13));
+    caption(g, "STEREO WIDTH", stereoWidthArea.withHeight(13));
+    drawText(g, "Analog Delay", delayTitleArea, 15.0f, lilac, true);
+    caption(g, "RETURN", delayReturnArea.withHeight(13));
+    caption(g, "FREE TIME", delayTimeArea.withHeight(13));
+    caption(g, "FEEDBACK", delayFeedbackArea.withHeight(13));
+    caption(g, "TONE", delayToneArea.withHeight(13));
+    caption(g, "WOW", delayWowArea.withHeight(13));
     caption(g, "TEMPO / BPM", tempoArea.withHeight(16));
     caption(g, "SWING", swingArea.withHeight(16));
     caption(g, "MASTER", volumeArea.withHeight(16));
     caption(g, "OUTPUT", meterArea.withHeight(16));
+    caption(g, "TAPE DRIVE", tapeDriveArea.withHeight(14));
+    caption(g, "TAPE MIX", tapeMixArea.withHeight(14));
+    caption(g, "TAPE HISS", tapeHissArea.withHeight(14));
+
+    auto reduction = reductionArea;
+    auto reductionHeader = reduction.removeFromTop(18);
+    caption(g, "GAIN REDUCTION", reductionHeader);
+    drawText(g, String(reductionMeter, 1) + " dB", reductionHeader, 11.5f, lilac, true, Justification::centredRight);
+    const auto reductionBar = reduction.removeFromTop(7).toFloat();
+    g.setColour(surface);
+    g.fillRoundedRectangle(reductionBar, 3.0f);
+    const auto reductionWidth = reductionBar.getWidth() * std::min(1.0f, reductionMeter / 18.0f);
+    if (reductionWidth > 0) {
+        g.setColour(lilac);
+        g.fillRoundedRectangle(reductionBar.withWidth(reductionWidth), 3.0f);
+    }
+
     auto lights = meterArea.withTrimmedTop(18).withTrimmedBottom(3);
     const auto activeLights = juce::roundToInt(std::sqrt(meter) * 16.0f);
     for (int i = 0; i < 16; ++i) {
@@ -674,6 +1081,13 @@ void Studio::paint(Graphics& g)
     g.drawVerticalLine(patternName.getX() - 8, static_cast<float>(patternName.getY() + 7),
                        static_cast<float>(patternName.getBottom() - 7));
     caption(g, "VOICE", { gridArea.getX() + 46, gridColumns.getY(), 96, 22 });
+    for (std::size_t i = 0; i < barButtons.size(); ++i) {
+        const auto step = static_cast<int>(i) * stepsPerBar;
+        if (!document.pattern.containsLoopStep(step)) continue;
+        const auto bounds = barButtons[i].getBounds().toFloat().reduced(4, 0);
+        g.setColour(step == document.pattern.loopStartStep() ? accent : lilac.withAlpha(0.65f));
+        g.fillRoundedRectangle(bounds.getX(), bounds.getBottom() + 1, bounds.getWidth(), 2, 1);
+    }
     for (int i = 0; i < stepsPerBar; ++i) {
         const auto bounds = column(gridColumns.withHeight(22), i, stepsPerBar);
         const auto step = page * stepsPerBar + i;
@@ -685,11 +1099,10 @@ void Studio::paint(Graphics& g)
                  step == playhead ? lilac : i % 4 == 0 ? ink : dim, i % 4 == 0, Justification::centred);
     }
 
-    const auto& voice = spec(selectedVoice);
+    const auto& voice = spec(selectedModule());
     auto title = voiceArea.reduced(16, 13);
-    const auto titleRow = title.removeFromTop(29).withTrimmedRight(105);
-    drawText(g, text(voice.name), titleRow, 22.0f, voiceColour(), true);
-    drawText(g, text(voice.description), title.removeFromTop(22), 12.0f, soft);
+    title.removeFromTop(29);
+    drawText(g, instabilityPage ? "Free-running drift: pitch, filter, level and drive" : text(voice.description), title.removeFromTop(22), 12.0f, soft);
     const auto graph = scopeArea.toFloat();
     rounded(g, graph, background, border, 6.0f);
     if (graph.getHeight() > 12.0f) {
@@ -714,36 +1127,41 @@ void Studio::paint(Graphics& g)
     auto automation = automationArea.reduced(14, 13);
     drawText(g, "Automation", automation.removeFromTop(31).withTrimmedRight(96), 18.0f, ink, true);
     const String message = recording
-        ? (wantsPlayback.load() ? "Move a voice knob to record" : "Press Play to record")
+        ? (playback.playing.load() ? "Move a voice knob to record" : "Press Play to record")
         : text("Drag to draw · Right-click to erase");
     drawText(g, message, automation.removeFromTop(33).withTrimmedLeft(parameter.getWidth() + 8),
              11.5f, recording ? accent : soft);
     const auto locked = selectedTrack().locks[static_cast<std::size_t>(selectedStep)][index(laneId)] != unlocked;
     drawText(g, "Step " + String(selectedStep + 1), lockEditor.getBounds().withX(lockEditor.getX() - 67).withWidth(64),
              12.0f, locked ? voiceColour() : dim, true);
-    drawText(g, text("Space  Play/stop     ·     1–8  Audition voices"), footerArea.withLeft(footerArea.getRight() - 330),
+    drawText(g, text("Space  Play/stop     ·     1-9, 0  Audition tracks"), footerArea.withLeft(footerArea.getRight() - 330),
              11.5f, dim, false, Justification::centredRight);
 }
 
 const ParameterSpec& Studio::laneParameter() const
 {
-    for (const auto& param : spec(selectedVoice).parameters)
+    for (const auto& param : spec(selectedModule()).parameters)
         if (param.id == laneId) return param;
+    if (laneId == Parameter::pan) return panSpec();
+    if (laneId == Parameter::reverbSend) return reverbSendSpec();
+    if (laneId == Parameter::delaySend) return delaySendSpec();
     return velocitySpec();
 }
 
-Colour Studio::voiceColour() const { return Colour(0xff000000u | spec(selectedVoice).colour); }
+Colour Studio::voiceColour() const { return Colour(0xff000000u | spec(selectedModule()).colour); }
 
-void Studio::select(Voice voice, int step)
+void Studio::select(std::size_t track, int step)
 {
-    const auto changed = selectedVoice != voice;
-    selectedVoice = voice;
-    selectedStep = std::clamp(step, 0, document.pattern.length - 1);
+    const auto changed = selectedTrackIndex != track;
+    selectedTrackIndex = track;
+    selectedStep = std::clamp(step, 0, maxSteps - 1);
     page = selectedStep / stepsPerBar;
 
     if (changed) {
-        const auto options = spec(voice).parameters;
-        if (laneId != Parameter::velocity && !std::ranges::any_of(options,
+        draggedKnob.reset();
+        draggedSend.reset();
+        const auto options = spec(selectedModule()).parameters;
+        if (laneId != Parameter::velocity && laneId != Parameter::pan && laneId != Parameter::reverbSend && laneId != Parameter::delaySend && !std::ranges::any_of(options,
             [this](const ParameterSpec& param) { return param.id == laneId; }))
             laneId = Parameter::decay;
         syncVoice();
@@ -757,21 +1175,38 @@ void Studio::select(Voice voice, int step)
 
 void Studio::selectBar(int bar)
 {
-    const auto bounded = std::clamp(bar, 0, document.pattern.length / stepsPerBar - 1);
-    select(selectedVoice, bounded * stepsPerBar + selectedStep % stepsPerBar);
+    const auto bounded = std::clamp(bar, 0, barCount - 1);
+    select(selectedTrackIndex, bounded * stepsPerBar + selectedStep % stepsPerBar);
 }
 
 void Studio::setTransport(bool playing)
 {
-    if (playing && !deviceReady.load()) {
+    if (playing && !plugin && !playback.ready.load()) {
         status(audioError.isEmpty() ? "Select an output device in Audio." : audioError, true);
         return;
     }
-    wantsPlayback.store(playing);
+    if (plugin) plugin->setPlaying(playing);
+    else playback.playing.store(playing);
+    syncTransport();
+}
+
+void Studio::syncTransport()
+{
+    const bool playing = playback.playing.load();
+    const bool synced = plugin && plugin->hostSync.load();
+    shownPlaying = playing;
+    if (plugin) {
+        audioButton.setToggleState(synced, juce::dontSendNotification);
+        const auto bpm = plugin->hostBpm.load();
+        tempo.setEnabled(!synced);
+        tempo.setValue(synced && bpm > 0 ? bpm : document.pattern.tempo, juce::dontSendNotification);
+    }
     playButton.setButtonText(playing ? text("■  Playing") : text("▶  Play"));
-    playButton.setTooltip(playing ? "Stop playback. Play starts from step 1." : "Play from step 1.");
+    syncLoopControls();
+    if (playing && followButton.getToggleState())
+        selectBar(document.pattern.loopStartBar);
     playButton.setToggleState(playing, juce::dontSendNotification);
-    stopButton.setEnabled(playing);
+    stopButton.setEnabled(playing || (synced && plugin->sequencerArmed.load()));
     if (!playing) {
         draggedKnob.reset();
         playhead = -1;
@@ -785,12 +1220,19 @@ void Studio::setTransport(bool playing)
 void Studio::syncGrid()
 {
     const auto anySolo = std::ranges::any_of(document.pattern.tracks, &Track::solo);
-    for (std::size_t i = 0; i < voiceCount; ++i) {
-        const auto id = voiceAt(i);
+    for (std::size_t i = 0; i < trackCount; ++i) {
         const auto& track = document.pattern.tracks[i];
         auto& strip = strips[i];
-        const auto colour = Colour(0xff000000u | spec(id).colour);
-        strip.name.setToggleState(id == selectedVoice, juce::dontSendNotification);
+        const auto& moduleSpec = spec(track.module);
+        const auto trackName = String(static_cast<int>(i) + 1) + " " + text(moduleSpec.name);
+        strip.name.setButtonText(trackName);
+        strip.name.setTooltip("Edit track " + String(static_cast<int>(i) + 1) + ": " + text(moduleSpec.name));
+        strip.audition.setTitle("Audition track " + String(static_cast<int>(i) + 1));
+        strip.mute.setTitle("Mute track " + String(static_cast<int>(i) + 1));
+        strip.solo.setTitle("Solo track " + String(static_cast<int>(i) + 1));
+        const auto colour = Colour(0xff000000u | moduleSpec.colour);
+        trackColour(strip.name, colour);
+        strip.name.setToggleState(i == selectedTrackIndex, juce::dontSendNotification);
         strip.mute.setToggleState(track.mute, juce::dontSendNotification);
         strip.solo.setToggleState(track.solo, juce::dontSendNotification);
         for (int cell = 0; cell < stepsPerBar; ++cell) {
@@ -798,45 +1240,86 @@ void Studio::syncGrid()
             const auto at = static_cast<std::size_t>(step);
             const auto locked = std::ranges::any_of(track.locks[at], [](int value) { return value != unlocked; });
             auto& button = strip.steps[static_cast<std::size_t>(cell)];
-            const auto title = text(spec(id).name) + " step " + String(step + 1);
+            const auto title = trackName + " step " + String(step + 1) + (track.ratchets[at] > 1 ? ", ratchet x" + String(int(track.ratchets[at])) : String());
             if (button.getTitle() != title) {
                 button.setTitle(title);
                 button.setName(title);
             }
             button.setToggleState(track.hits[at], juce::dontSendNotification);
-            button.update({ colour, track.hits[at], locked, step == selectedStep && id == selectedVoice,
+            button.update({ colour, int(track.ratchets[at]), track.hits[at], locked, step == selectedStep && i == selectedTrackIndex,
                             step == playhead, !track.mute && (!anySolo || track.solo), cell % 4 == 0 });
         }
     }
     for (std::size_t i = 0; i < barButtons.size(); ++i) {
         barButtons[i].setToggleState(static_cast<int>(i) == page, juce::dontSendNotification);
-        barButtons[i].setEnabled(static_cast<int>(i) < document.pattern.length / stepsPerBar);
+        const auto step = static_cast<int>(i) * stepsPerBar;
+        const auto description = step == document.pattern.loopStartStep() ? "Loop start."
+            : document.pattern.containsLoopStep(step) ? "Inside the loop." : "Outside the loop.";
+        barButtons[i].setTooltip("Edit Bar " + String(static_cast<int>(i) + 1) + ". " + description);
     }
     repaint(gridArea.withHeight(69));
 }
 
+void Studio::syncTrackEffects()
+{
+    const auto& track = selectedTrack();
+    for (std::size_t i = 0; i < sendKnobs.size(); ++i) {
+        auto& knob = sendKnobs[i];
+        const auto value = track.baseValue(sendParameter(i).id);
+        knob.dial.setValue(value, juce::dontSendNotification);
+        knob.dial.setColour(juce::Slider::rotarySliderFillColourId, voiceColour());
+        knob.reading.setText(String(value) + "%", juce::dontSendNotification);
+    }
+    repaint(effectsArea);
+}
+
 void Studio::syncVoice()
 {
+    syncTrackEffects();
     parameter.clear(juce::dontSendNotification);
-    const auto controls = spec(selectedVoice).parameters;
-    for (const auto& control : controls)
+    module.setSelectedId(static_cast<int>(index(selectedModule())) + 1, juce::dontSendNotification);
+    soundPageButton.setToggleState(!instabilityPage, juce::dontSendNotification);
+    instabilityPageButton.setToggleState(instabilityPage, juce::dontSendNotification);
+    const auto controls = knobParameters();
+    for (const auto& control : spec(selectedModule()).parameters)
         parameter.addItem(text(control.label), static_cast<int>(index(control.id)) + 1);
-    parameter.addItem("Velocity", static_cast<int>(index(Parameter::velocity)) + 1);
+    for (const auto* shared : { &velocitySpec(), &panSpec(), &reverbSendSpec(), &delaySendSpec() })
+        parameter.addItem(text(shared->label), static_cast<int>(index(shared->id)) + 1);
     parameter.setSelectedId(static_cast<int>(index(laneId)) + 1, juce::dontSendNotification);
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
         auto& knob = knobs[i];
-        const auto valid = i < controls.size();
+        const auto valid = i < controls.size() + (instabilityPage ? 0 : 2);
         knob.dial.setVisible(valid);
         knob.caption.setVisible(valid);
         knob.reading.setVisible(valid);
         if (!valid) continue;
+        knob.dial.setColour(juce::Slider::rotarySliderFillColourId, voiceColour());
+        knob.dial.setSkewFactor(1.0);
+        if (i >= controls.size()) {
+            const bool pan = i == controls.size();
+            const auto& track = selectedTrack();
+            const auto value = pan ? track.pan : (track.crusherOn ? std::max(1, track.crusherAge) : 0);
+            knob.dial.setTitle(pan ? "Pan" : "Crush");
+            knob.dial.setTooltip(pan ? "Places this track in the stereo mix."
+                                      : "Lowers sample rate and bit depth together. Zero bypasses the crusher.");
+            knob.dial.setRange(pan ? -100 : 0, 100, 1);
+            knob.dial.setDoubleClickReturnValue(true, 0);
+            knob.dial.setValue(value, juce::dontSendNotification);
+            knob.caption.setText(pan ? "Pan" : "Crush", juce::dontSendNotification);
+            knob.reading.setText(trackKnobReading(pan, value), juce::dontSendNotification);
+            continue;
+        }
         const auto& specForKnob = controls[i];
         const auto value = selectedTrack().base[index(specForKnob.id)];
         knob.dial.setTitle(text(specForKnob.label));
         knob.dial.setTooltip(text(specForKnob.help));
         knob.dial.setColour(juce::Slider::rotarySliderFillColourId, voiceColour());
         knob.dial.setRange(specForKnob.minimum, specForKnob.maximum, 1);
+        knob.dial.setSkewFactor(1.0);
+        if (specForKnob.id == Parameter::wobbleRate) knob.dial.setSkewFactorFromMidPoint(1000);
+        if (specForKnob.id == Parameter::pitch && specForKnob.maximum >= 4000)
+            knob.dial.setSkewFactorFromMidPoint(specForKnob.initial);
         knob.dial.setDoubleClickReturnValue(true, specForKnob.initial);
         knob.dial.setValue(value, juce::dontSendNotification);
         knob.caption.setText(text(specForKnob.label), juce::dontSendNotification);
@@ -844,16 +1327,54 @@ void Studio::syncVoice()
     }
 }
 
+void Studio::syncDelayControls()
+{
+    const auto& pattern = document.pattern;
+    delayDivision.setSelectedId(pattern.delayDivision + 1, juce::dontSendNotification);
+    delayTime.setValue(pattern.delayMilliseconds, juce::dontSendNotification);
+    delayTime.setEnabled(pattern.delayDivision == 0);
+    delayReturn.setValue(pattern.delayReturn, juce::dontSendNotification);
+    delayFeedback.setValue(pattern.delayFeedback, juce::dontSendNotification);
+    delayTone.setValue(pattern.delayTone, juce::dontSendNotification);
+    delayWow.setValue(pattern.delayWow, juce::dontSendNotification);
+    pingPongButton.setToggleState(pattern.delayPingPong, juce::dontSendNotification);
+}
+
 void Studio::syncLane()
 {
     const auto& param = laneParameter();
     const auto& track = selectedTrack();
-    const auto value = track.locks[static_cast<std::size_t>(selectedStep)][index(param.id)];
+    const auto value = track.lockValue(param.id, selectedStep);
     const auto hasLock = value != unlocked;
+    pitchSnapButton.setVisible(param.id == Parameter::pitch);
+    pitchSnapButton.setToggleState(track.pitchSnap, juce::dontSendNotification);
+    const auto voice = track.module;
+    const bool noteDisplay = param.id == Parameter::pitch && track.pitchSnap;
     parameter.setSelectedId(static_cast<int>(index(param.id)) + 1, juce::dontSendNotification);
-    lockEditor.setRange(param.minimum, param.maximum, 1);
-    lockEditor.setTextValueSuffix(param.unit.empty() ? String() : " " + text(param.unit));
-    lockEditor.setValue(hasLock ? value : track.base[index(param.id)], juce::dontSendNotification);
+    const auto minimum = hasLock ? std::min(param.minimum, value) : param.minimum;
+    const auto maximum = hasLock ? std::max(param.maximum, value) : param.maximum;
+    lockEditor.setRange(minimum, maximum, 1);
+    lockEditor.setSkewFactor(1.0);
+    if (param.id == Parameter::wobbleRate) lockEditor.setSkewFactorFromMidPoint(1000);
+    lockEditor.setTextValueSuffix({});
+    lockEditor.textFromValueFunction = [param, voice, noteDisplay](double value) {
+        const auto rounded = juce::roundToInt(value);
+        if (noteDisplay)
+            return juce::MidiMessage::getMidiNoteName(nearestMidiNote(pitchHz(voice, rounded)), true, true, 4);
+        return formatted(param, rounded);
+    };
+    lockEditor.valueFromTextFunction = [param, voice](const String& value) {
+        if (param.id == Parameter::pitch) return double(pitchInput(value, voice == Voice::bass));
+        if (param.id == Parameter::pan) {
+            const auto position = value.getDoubleValue();
+            if (value.containsIgnoreCase("L")) return 100.0 - std::abs(position);
+            if (value.containsIgnoreCase("R")) return 100.0 + std::abs(position);
+            return 100.0 + position;
+        }
+        return value.getDoubleValue();
+    };
+    lockEditor.setValue(hasLock ? value : track.baseValue(param.id), juce::dontSendNotification);
+    lockEditor.updateText();
     lockEditor.setColour(juce::Slider::trackColourId, hasLock ? voiceColour() : dim);
     lockEditor.setTooltip(text(param.help) + " This value applies to step " + String(selectedStep + 1) + ".");
     clearButton.setEnabled(hasLock);
@@ -861,14 +1382,34 @@ void Studio::syncLane()
     repaint(automationArea);
 }
 
+void Studio::syncLoopControls()
+{
+    const auto& pattern = document.pattern;
+    length.setSelectedId(pattern.length / stepsPerBar, juce::dontSendNotification);
+    for (int bar = 0; bar < barCount; ++bar)
+        loopStart.setItemEnabled(bar + 1, bar <= pattern.lastLoopStartBar());
+    loopStart.setSelectedId(pattern.loopStartBar + 1, juce::dontSendNotification);
+    playButton.setTooltip(playback.playing.load() ? "Stop playback."
+        : "Play from Bar " + String(pattern.loopStartBar + 1) + ".");
+}
+
 void Studio::syncSession()
 {
     tempo.setValue(document.pattern.tempo, juce::dontSendNotification);
     swing.setValue(document.pattern.swing, juce::dontSendNotification);
+    syncDelayControls();
+    reverbReturn.setValue(document.pattern.reverbReturn, juce::dontSendNotification);
+    reverbDecay.setValue(document.pattern.reverbDecay, juce::dontSendNotification);
+    reverbBrightness.setValue(document.pattern.reverbBrightness, juce::dontSendNotification);
+    stereoWidth.setValue(document.pattern.stereoWidth, juce::dontSendNotification);
     volume.setValue(document.pattern.volume, juce::dontSendNotification);
-    length.setSelectedId(document.pattern.length / stepsPerBar, juce::dontSendNotification);
+    tapeDrive.setValue(document.pattern.tapeDrive, juce::dontSendNotification);
+    tapeMix.setValue(document.pattern.tapeMix, juce::dontSendNotification);
+    tapeHiss.setValue(document.pattern.tapeHiss, juce::dontSendNotification);
+    masterCompButton.setToggleState(document.pattern.masterComp, juce::dontSendNotification);
+    syncLoopControls();
     patternName.setText(document.name, juce::dontSendNotification);
-    stopButton.setEnabled(wantsPlayback.load());
+    stopButton.setEnabled(playback.playing.load());
     syncVoice();
     syncGrid();
     syncLane();
@@ -876,13 +1417,17 @@ void Studio::syncSession()
 
 void Studio::change(bool updateWave)
 {
-    unsent = !mailbox.submit(document.pattern);
+    if (standalone) unsent = !standalone->mailbox.submit(document.pattern);
     requestSave();
     waveDirty |= updateWave;
 }
 
 void Studio::requestSave()
 {
+    if (plugin) {
+        plugin->edit(document, restoreRevision);
+        return;
+    }
     sessionDirty = true;
     saveAfter = juce::Time::getMillisecondCounterHiRes() + 600.0;
 }
@@ -902,7 +1447,7 @@ void Studio::buildWaveform()
     auto base = selectedTrack().base;
     base[index(Parameter::velocity)] = 100;
     constexpr int sampleRate = 24000;
-    preview.start(selectedVoice, base, sampleRate, 1928543);
+    preview.start(selectedModule(), base, sampleRate, 1928543, 0, 0, selectedTrack().pitchSnap);
     const auto lengthMs = base[index(Parameter::decay)] * 1.4 + 2.0 * base[index(Parameter::spread)];
     const auto samples = std::max(static_cast<int>(waveMin.size()), static_cast<int>(std::ceil(lengthMs * sampleRate / 1000.0)));
     float maximum = 0.26f;
@@ -926,23 +1471,44 @@ void Studio::buildWaveform()
     repaint(scopeArea);
 }
 
-void Studio::audition(Voice voice)
+void Studio::audition(std::size_t track)
 {
-    if (!deviceReady.load()) {
+    if (!playback.ready.load()) {
         status(audioError.isEmpty() ? "Select an output device in Audio." : audioError, true);
         return;
     }
-    auditions.fetch_or(1u << index(voice), std::memory_order_relaxed);
+    playback.auditions.fetch_or(1u << track, std::memory_order_relaxed);
 }
 
 void Studio::updateKnob(std::size_t i)
 {
-    const auto controls = spec(selectedVoice).parameters;
-    if (i >= controls.size()) return;
+    const auto controls = knobParameters();
+    if (i >= controls.size()) {
+        if (instabilityPage || i >= controls.size() + 2) return;
+        const auto value = juce::roundToInt(knobs[i].dial.getValue());
+        auto& track = selectedTrack();
+        const bool pan = i == controls.size();
+        if (pan && recording && playback.playing.load() && playback.step.load() >= 0) {
+            knobs[i].reading.setText(trackKnobReading(true, value), juce::dontSendNotification);
+            recordValue(Parameter::pan, value + 100);
+            return;
+        } else if (pan) {
+            track.pan = value;
+            if (laneId == Parameter::pan) syncLane();
+        } else {
+            track.crusherOn = value > 0;
+            track.crusherAge = value;
+            track.crusherBits = Crusher::bitsForAge(value);
+            track.crusherRate = Crusher::rateForAge(value);
+        }
+        knobs[i].reading.setText(trackKnobReading(pan, value), juce::dontSendNotification);
+        change();
+        return;
+    }
     const auto& param = controls[i];
     const auto value = juce::roundToInt(knobs[i].dial.getValue());
     knobs[i].reading.setText(formatted(param, value), juce::dontSendNotification);
-    if (recording && wantsPlayback.load() && audioStep.load() >= 0) {
+    if (!instabilityPage && param.id != Parameter::pitch && recording && playback.playing.load() && playback.step.load() >= 0) {
         recordValue(param.id, value);
     } else {
         selectedTrack().base[index(param.id)] = static_cast<std::int16_t>(value);
@@ -953,8 +1519,8 @@ void Studio::updateKnob(std::size_t i)
 
 void Studio::recordValue(Parameter id, int value)
 {
-    const auto step = audioStep.load(std::memory_order_relaxed);
-    if (step < 0 || step >= document.pattern.length) return;
+    const auto step = playback.step.load(std::memory_order_relaxed);
+    if (!document.pattern.containsLoopStep(step)) return;
     laneId = id;
     auto& track = selectedTrack();
     if (track.locks[static_cast<std::size_t>(step)][index(id)] != value) {
@@ -982,10 +1548,44 @@ void Studio::load(PatternDocument fresh)
 {
     setTransport(false);
     document = std::move(fresh);
-    page = 0;
-    selectedStep = 0;
+    page = document.pattern.loopStartBar;
+    selectedStep = document.pattern.loopStartStep();
     syncSession();
+    resized();
     change(true);
+}
+
+void Studio::paintSteps(juce::Point<int> position, bool start, bool erase)
+{
+    if (start) {
+        previousPaint = position;
+        for (std::size_t track = 0; track < trackCount; ++track)
+            for (int cell = 0; cell < stepsPerBar; ++cell)
+                if (strips[track].steps[static_cast<std::size_t>(cell)].getBounds().contains(position))
+                    paintValue = !erase && !document.pattern.tracks[track].hits[static_cast<std::size_t>(page * stepsPerBar + cell)];
+        if (playback.playing.load()) followButton.setToggleState(false, juce::dontSendNotification);
+    }
+    const juce::Line<float> stroke(previousPaint.toFloat(), position.toFloat());
+    bool changed = false;
+    auto lastTrack = selectedTrackIndex;
+    int lastStep = selectedStep;
+    for (std::size_t track = 0; track < trackCount; ++track)
+        for (int cell = 0; cell < stepsPerBar; ++cell) {
+            const auto box = strips[track].steps[static_cast<std::size_t>(cell)].getBounds().toFloat();
+            const auto crosses = box.contains(position.toFloat()) || box.contains(previousPaint.toFloat())
+                || stroke.intersects({ box.getTopLeft(), box.getTopRight() })
+                || stroke.intersects({ box.getTopRight(), box.getBottomRight() })
+                || stroke.intersects({ box.getBottomRight(), box.getBottomLeft() })
+                || stroke.intersects({ box.getBottomLeft(), box.getTopLeft() });
+            if (!crosses) continue;
+            const auto step = page * stepsPerBar + cell;
+            auto& hit = document.pattern.tracks[track].hits[static_cast<std::size_t>(step)];
+            if (hit != paintValue) { hit = paintValue; changed = true; }
+            lastTrack = track; lastStep = step;
+        }
+    previousPaint = position;
+    if (changed || start) select(lastTrack, lastStep);
+    if (changed) change();
 }
 
 void Studio::showNewMenu()
@@ -1066,7 +1666,7 @@ void Studio::openAudioSettings()
         audioDialog->toFront(true);
         return;
     }
-    auto settings = std::make_unique<juce::AudioDeviceSelectorComponent>(devices, 0, 0, 1, 2, false, false, true, false);
+    auto settings = std::make_unique<juce::AudioDeviceSelectorComponent>(standalone->devices, 0, 0, 1, 2, false, false, true, false);
     settings->setSize(460, 310);
     juce::DialogWindow::LaunchOptions options;
     options.dialogTitle = "Audio settings";
@@ -1089,20 +1689,38 @@ bool Studio::keyPressed(const juce::KeyPress& key)
 {
     if (key.getModifiers().isAnyModifierKeyDown()) return false;
     if (key.getKeyCode() == juce::KeyPress::spaceKey) {
-        setTransport(!wantsPlayback.load());
+        setTransport(!playback.playing.load());
         return true;
     }
     const auto digit = key.getTextCharacter();
-    if (digit < '1' || digit > '8') return false;
-    const auto voice = voiceAt(static_cast<std::size_t>(digit - '1'));
-    select(voice, selectedStep);
-    audition(voice);
+    if (digit < '0' || digit > '9') return false;
+    const auto track = digit == '0' ? trackCount - 1 : static_cast<std::size_t>(digit - '1');
+    select(track, selectedStep);
+    audition(track);
     return true;
 }
 
 void Studio::timerCallback()
 {
-    if (unsent) unsent = !mailbox.submit(document.pattern);
+    if (plugin) {
+        if (plugin->restoreRevision.load(std::memory_order_acquire) != restoreRevision) {
+            auto restored = plugin->snapshot();
+            restoreRevision = restored.restoreRevision;
+            document = std::move(restored.document);
+            page = document.pattern.loopStartBar;
+            selectedStep = document.pattern.loopStartStep();
+            waveDirty = true;
+            syncSession();
+            syncTransport();
+            resized();
+            repaint();
+        }
+        if (shownPlaying != playback.playing.load()) syncTransport();
+        const auto bpm = plugin->hostBpm.load();
+        if (plugin->hostSync.load() && bpm > 0) tempo.setValue(bpm, juce::dontSendNotification);
+    } else if (unsent) {
+        unsent = !standalone->mailbox.submit(document.pattern);
+    }
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (sessionDirty && now >= saveAfter) saveSession();
     if (statusUntil > 0.0 && now >= statusUntil) {
@@ -1111,22 +1729,37 @@ void Studio::timerCallback()
     }
     if (waveDirty) buildWaveform();
 
-    const auto next = wantsPlayback.load() ? audioStep.load(std::memory_order_relaxed) : -1;
+    const auto next = playback.playing.load() ? playback.step.load(std::memory_order_relaxed) : -1;
     if (next != playhead) {
         playhead = next;
-        if (followButton.getToggleState() && next >= 0 && next < document.pattern.length && next / stepsPerBar != page)
+        if (followButton.getToggleState() && document.pattern.containsLoopStep(next) && next / stepsPerBar != page)
             selectBar(next / stepsPerBar);
-        if (recording && draggedKnob.has_value() && next >= 0) {
-            const auto i = *draggedKnob;
-            const auto controls = spec(selectedVoice).parameters;
-            if (i < controls.size())
-                recordValue(controls[i].id, juce::roundToInt(knobs[i].dial.getValue()));
+        if (recording && next >= 0) {
+            if (draggedSend) {
+                const auto i = *draggedSend;
+                recordValue(sendParameter(i).id, juce::roundToInt(sendKnobs[i].dial.getValue()));
+            }
+            if (!instabilityPage && draggedKnob.has_value()) {
+                const auto i = *draggedKnob;
+                const auto controls = knobParameters();
+                if (i == controls.size())
+                    recordValue(Parameter::pan, juce::roundToInt(knobs[i].dial.getValue()) + 100);
+                else if (i < controls.size() && controls[i].id != Parameter::pitch)
+                    recordValue(controls[i].id, juce::roundToInt(knobs[i].dial.getValue()));
+            }
         }
         syncGrid();
         lane.repaint();
     }
 
-    const auto amplitude = peak.exchange(0.0f, std::memory_order_relaxed);
+    const auto reduction = playback.reduction.exchange(0.0f, std::memory_order_relaxed);
+    const auto newReduction = std::max(reduction, reductionMeter * 0.91f);
+    if (std::abs(newReduction - reductionMeter) > 0.002f) {
+        reductionMeter = newReduction < 0.05f ? 0.0f : newReduction;
+        repaint(reductionArea);
+    }
+
+    const auto amplitude = playback.peak.exchange(0.0f, std::memory_order_relaxed);
     const auto newMeter = std::max(amplitude, meter * 0.86f);
     if (std::abs(newMeter - meter) > 0.0003f) {
         meter = newMeter < 0.002f ? 0.0f : newMeter;
@@ -1136,39 +1769,40 @@ void Studio::timerCallback()
 
 void Studio::audioDeviceAboutToStart(juce::AudioIODevice* device)
 {
-    engine.prepare(device->getCurrentSampleRate());
-    deviceReady.store(true);
+    standalone->engine.prepare(device->getCurrentSampleRate());
+    playback.ready.store(true);
 }
 
 void Studio::audioDeviceStopped()
 {
-    deviceReady.store(false);
-    audioStep.store(-1, std::memory_order_relaxed);
+    playback.ready.store(false);
+    playback.step.store(-1, std::memory_order_relaxed);
 }
 
 void Studio::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* outputs, int channels,
                                              int samples, const juce::AudioIODeviceCallbackContext&)
 {
     const juce::ScopedNoDenormals noDenormals;
-    if (mailbox.receiveLatest(audioPattern)) engine.setPattern(audioPattern);
-    engine.setPlaying(wantsPlayback.load(std::memory_order_relaxed));
-    const auto requested = auditions.exchange(0, std::memory_order_relaxed);
-    for (std::size_t voice = 0; voice < voiceCount; ++voice)
+    auto& engine = standalone->engine;
+    if (standalone->mailbox.receiveLatest(standalone->audioPattern)) engine.setPattern(standalone->audioPattern);
+    engine.setPlaying(playback.playing.load(std::memory_order_relaxed));
+    const auto requested = playback.auditions.exchange(0, std::memory_order_relaxed);
+    for (std::size_t voice = 0; voice < trackCount; ++voice)
         if ((requested & (1u << voice)) != 0)
-            engine.audition(voiceAt(voice));
+            engine.audition(voice);
 
-    float* primary = nullptr;
-    for (int channel = 0; channel < channels && primary == nullptr; ++channel)
-        primary = outputs[channel];
-    engine.render(primary, samples);
-    if (primary != nullptr)
-        for (int channel = 0; channel < channels; ++channel)
-            if (outputs[channel] != nullptr && outputs[channel] != primary)
-                juce::FloatVectorOperations::copy(outputs[channel], primary, samples);
+    if (channels >= 2) {
+        engine.renderStereo(outputs[0], outputs[1], samples);
+        for (int channel = 2; channel < channels; ++channel)
+            if (outputs[channel] != nullptr)
+                juce::FloatVectorOperations::clear(outputs[channel], samples);
+    } else {
+        engine.render(channels == 1 ? outputs[0] : nullptr, samples);
+    }
 
-    audioStep.store(engine.currentStep(), std::memory_order_relaxed);
-    const auto previous = peak.load(std::memory_order_relaxed);
-    peak.store(std::max(previous, engine.peak()), std::memory_order_relaxed);
+    playback.step.store(engine.currentStep(), std::memory_order_relaxed);
+    PlaybackSignals::accumulate(playback.reduction, engine.gainReductionDb());
+    PlaybackSignals::accumulate(playback.peak, engine.peak());
 }
 
 } // namespace pulseform
