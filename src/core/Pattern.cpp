@@ -124,7 +124,7 @@ constexpr std::array instabilityControls {
 constexpr std::array keys { "pitch"sv, "decay"sv, "sweep"sv, "click"sv, "drive"sv, "level"sv,
                             "tone"sv, "snap"sv, "spread"sv, "tail"sv, "metal"sv, "wash"sv,
                             "overtone"sv, "fm"sv, "velocity"sv, "instability"sv, "wobbleRate"sv, "wobblePitch"sv,
-                            "wobbleFilter"sv, "wobbleLevel"sv, "wobbleDrive"sv, "cutoff"sv, "material"sv, "pan"sv, "reverbSend"sv, "attack"sv, "delaySend"sv };
+                            "wobbleFilter"sv, "wobbleLevel"sv, "wobbleDrive"sv, "cutoff"sv, "material"sv, "pan"sv, "reverbSend"sv, "attack"sv, "delaySend"sv, "crush"sv };
 static_assert(keys.size() == parameterCount);
 
 } // namespace
@@ -160,6 +160,13 @@ const ParameterSpec& panSpec()
     static constexpr ParameterSpec pan { Parameter::pan, "Pan", 0, 200, 100, {},
                                           "Places this track in the stereo mix." };
     return pan;
+}
+
+const ParameterSpec& crushSpec()
+{
+    static constexpr ParameterSpec crush { Parameter::crush, "Crush", 0, 100, 0, "%",
+                                            "Lowers sample rate and bit depth together. Zero bypasses the crusher." };
+    return crush;
 }
 
 const ParameterSpec& reverbSendSpec()
@@ -214,6 +221,7 @@ Patch Track::patchForStep(int step) const
 int Track::baseValue(Parameter id) const
 {
     if (id == Parameter::pan) return pan + 100;
+    if (id == Parameter::crush) return crusherOn ? std::max(1, crusherAge) : 0;
     if (id == Parameter::reverbSend) return reverbSend;
     if (id == Parameter::delaySend) return delaySend;
     return base[index(id)];

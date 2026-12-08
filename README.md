@@ -19,7 +19,7 @@ Both Windows builds require the x64 Visual C++ runtime. [Microsoft Visual C++ Re
 2. Select a voice to edit it or use its triangular button to audition it. The scope shows the synthesized waveform for the current patch. Double-click a knob to reset it to the factory value.
 3. Click pads to toggle hits. Use the bar buttons to edit steps 1–64. **Follow** keeps the displayed bar in sync with playback. Choose a loop length and its first bar in the Start Bar menu. For example, 16 steps at Bar 2 repeats Bar 2, and 32 steps at Bar 3 repeats Bars 3 and 4. The four bar buttons let you edit the entire pattern.
 4. Choose a parameter in **Automation** and draw values into the lane. Shift-click a pad to select a step without toggling its hit. Hold the right button over a pad and drag vertically or press 1–8 to set ratchets. Right-click a lane cell or use **Clear step** to remove its override.
-5. To capture a performance, arm **Record**, start playback and drag an automatable voice knob other than Pitch. Each touched step gets a lock. Listen on the next pass to hear the captured values. A lock applies when that step fires a hit. Steps without a lock use the base patch.
+5. To capture knob movement, arm **Record**, press **Play**, then drag a **Sound** or **Mixer** knob. The Automation lane switches to that control and shows the recorded values. On playback the dials follow their step locks and return to their base values on steps without locks. Voice parameters take effect when a hit fires, so listen on the next pass to hear the full recorded movement.
 
 The selectable instruments include kick, snare, clap, closed hi-hat, open hi-hat, crash, claves, low tom, block and sine bass. The kick has a swept sine body and a separate synthesized transient, the crash has a moving filter, and the tom has enveloped FM. Either hi-hat chokes an open hat. Every voice parameter and per-hit velocity can be locked. Mute and solo gate sequenced triggers while audition remains available.
 
@@ -36,26 +36,35 @@ toggle it repeatedly. Drawing while playing pauses Follow so the page stays put.
 Ctrl-drag on Windows (Command-drag on macOS) erases even when starting on an
 empty pad. Shift-click selects a step for automation.
 
-**Sound** includes a Pan knob and one Crush knob for every instrument. Crush at
+**Mixer** shows all ten tracks in vertical channel strips. Each has Pan, Plate
+Send and Delay Send above a Level fader and a stereo peak meter. The meters
+show each track after pan and before master effects and volume. Click **Pattern**
+to return to the step grid. Track selection, audition, mute, solo and step
+automation are available in both views.
+
+**Sound** includes a Crush knob for every instrument. Crush at
 zero bypasses the effect. Turning it up reduces the rate and bit depth together
 from around 52 kHz/13 bit toward 3 kHz/4 bit. The effective rate is capped by the
 audio device. Old crusher settings are retained until you adjust Crush.
 
-**Pitch** sets the base pitch even with Record armed. Draw pitch locks in the
-Automation lane. Turning the sound's Pitch knob transposes the programmed
+**Pitch** records step locks while Record is armed and the pattern is playing.
+You can also draw pitch locks in the Automation lane. Outside live recording,
+turning the sound's Pitch knob sets the base pitch and transposes the programmed
 contour with its existing intervals. Claves ranges from 100 Hz to 8 kHz.
 Material controls its wood-to-metal tone. Block uses several resonating modes
 with a Strike control and ranges from hollow wood to a ringing oil drum.
 Block replaces Low Tom in new patterns. Existing Low Tom sounds still load.
 
 **Effects / Output** groups the output meter, master volume, Master Comp,
-Stereo Width, Tape, Plate and Analog Delay. The selected track's Plate and Delay
-send knobs sit immediately to the left of Audition. Stereo Width ranges from mono at 0% through natural
+Stereo Width, Tape, Plate and Analog Delay. Plate and Delay send knobs are
+available per track in **Mixer**. Stereo Width ranges from mono at 0% through natural
 stereo at 100% to 400%. Above 100%, it widens existing stereo differences and
 adds decorrelated upper frequencies from centered sounds.
 Stereo playback uses the first two outputs, with a downmix for mono devices.
+**Bypass Effects** switches off the master and send effects together. Track Crush,
+pan and output volume stay active.
 
-**Plate** receives the selected track through its Plate Send after Crush.
+**Plate** receives each track through its Plate Send after Crush.
 Return controls level, Decay ranges from 0.3 to 6 seconds, and Brightness
 controls high-frequency damping. It has a stereo return and rings out when
 playback stops. Sends default to zero. Pan and Plate Send can be drawn per
@@ -131,7 +140,8 @@ Tape Mix is zero; there is no final hard clipper. Drive and Mix are smoothed.
 This prevents digital overload but does not guarantee inaudible aliasing at
 extreme settings. See [THIRD_PARTY.md](THIRD_PARTY.md) for attribution and details.
 
-The app reads formats 1–9 and writes format 9, which saves the loop start bar. Older patterns retain their first
+The app reads formats 1–10 and writes format 10, which adds Crush step locks and
+the effects bypass setting. Format 9 saves the loop start bar. Older patterns retain their first
 eight tracks and load with two empty tracks. Format 7 added Sine Bass, Pitch
 Snap and delay settings and send locks. Format 6 added Pan and Plate Send
 step locks and support for stereo width above 200%. Format 5 added track pan, stereo

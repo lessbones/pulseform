@@ -60,6 +60,7 @@ void Engine::prepare(double sampleRate)
     untilStep = 0.0;
     master = masterTarget;
     lastPeak = 0.0f;
+    lastTrackPeaks = {};
     lastReductionDb = 0.0f;
 }
 
@@ -74,19 +75,18 @@ void Engine::setPattern(const Pattern& fresh) noexcept
     } else if (pattern.length != previousLength) {
         nextStep = pattern.containsLoopStep(playhead + 1) ? playhead + 1 : pattern.loopStartStep();
     }
-    tape.set(pattern.tapeDrive, pattern.tapeMix, pattern.tapeHiss);
-    tapeRight.set(pattern.tapeDrive, pattern.tapeMix, pattern.tapeHiss);
-    compressor.setEnabled(pattern.masterComp);
+    const auto bypassed = pattern.effectsBypassed;
+    const auto tapeMix = bypassed ? 0 : pattern.tapeMix;
+    tape.set(pattern.tapeDrive, tapeMix, pattern.tapeHiss);
+    tapeRight.set(pattern.tapeDrive, tapeMix, pattern.tapeHiss);
+    compressor.setEnabled(!bypassed && pattern.masterComp);
     plate.set(pattern.reverbDecay, pattern.reverbBrightness);
     updateDelaySettings();
-    delayReturnTarget = std::clamp(pattern.delayReturn, 0, 100) * 0.01f;
-    widthTarget = std::clamp(pattern.stereoWidth, 0, 400) * 0.01f;
-    plateReturnTarget = std::clamp(pattern.reverbReturn, 0, 100) * 0.01f;
-    for (std::size_t i = 0; i < trackCount; ++i) {
-        const auto& track = pattern.tracks[i];
-        crushers[i].set(track.crusherOn, track.crusherBits, track.crusherRate);
+    delayReturnTarget = bypassed ? 0.0f : std::clamp(pattern.delayReturn, 0, 100) * 0.01f;
+    widthTarget = bypassed ? 1.0f : std::clamp(pattern.stereoWidth, 0, 400) * 0.01f;
+    plateReturnTarget = bypassed ? 0.0f : std::clamp(pattern.reverbReturn, 0, 100) * 0.01f;
+    for (std::size_t i = 0; i < trackCount; ++i)
         updateTrackMixTargets(i);
-    }
     anySolo = std::ranges::any_of(pattern.tracks, &Track::solo);
     masterTarget = static_cast<float>(std::clamp(pattern.volume, 0, 100)) * 0.01f;
 }
@@ -94,11 +94,16 @@ void Engine::setPattern(const Pattern& fresh) noexcept
 void Engine::updateTrackMixTargets(std::size_t index) noexcept
 {
     const auto& track = pattern.tracks[index];
+    const auto lock = [&](Parameter parameter) {
+        return running && pattern.containsLoopStep(playhead) ? track.lockValue(parameter, playhead) : unlocked;
+    };
     const auto value = [&](Parameter parameter) {
-        const auto locked = running && pattern.containsLoopStep(playhead)
-            ? track.lockValue(parameter, playhead) : unlocked;
+        const auto locked = lock(parameter);
         return locked == unlocked ? track.baseValue(parameter) : locked;
     };
+    const auto crush = lock(Parameter::crush);
+    if (crush == unlocked) crushers[index].set(track.crusherOn, track.crusherBits, track.crusherRate);
+    else crushers[index].set(crush > 0, Crusher::bitsForAge(crush), Crusher::rateForAge(crush));
     const auto position = value(Parameter::pan);
     sendTargets[index] = std::clamp(value(Parameter::reverbSend), 0, 100) * 0.01f;
     delaySendTargets[index] = std::clamp(value(Parameter::delaySend), 0, 100) * 0.01f;
@@ -285,6 +290,7 @@ void Engine::renderStereo(float* left, float* right, int sampleCount) noexcept
 void Engine::renderOutput(float* left, float* right, int sampleCount, bool mono) noexcept
 {
     lastPeak = 0.0f;
+    lastTrackPeaks = {};
     lastReductionDb = 0.0f;
     for (int sample = 0; sample < sampleCount; ++sample) {
         if (running && untilStep <= 1.0e-8)
@@ -305,8 +311,10 @@ void Engine::renderOutput(float* left, float* right, int sampleCount, bool mono)
             for (std::size_t channel = 0; channel < mixed.size(); ++channel) {
                 auto& gain = panGains[i][channel];
                 gain += (panTargets[i][channel] - gain) * masterSmoothing;
-                mixed[channel] += sound * gain;
-                echoInput[channel] += sound * gain * delaySends[i];
+                const auto panned = sound * gain;
+                lastTrackPeaks[i][channel] = std::max(lastTrackPeaks[i][channel], std::abs(panned));
+                mixed[channel] += panned;
+                echoInput[channel] += panned * delaySends[i];
             }
         }
         plateReturn += (plateReturnTarget - plateReturn) * masterSmoothing;

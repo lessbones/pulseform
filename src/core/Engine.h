@@ -12,6 +12,8 @@
 
 namespace pulseform {
 
+using TrackPeaks = std::array<std::array<float, 2>, trackCount>;
+
 // One producer (the editor) and one consumer (the audio thread).
 class PatternMailbox {
 public:
@@ -41,6 +43,7 @@ public:
     int currentStep() const noexcept { return playhead; }
     int latencySamples() const noexcept { return compressor.latencySamples(); }
     float peak() const noexcept { return lastPeak; }
+    const TrackPeaks& trackPeaks() const noexcept { return lastTrackPeaks; }
     float gainReductionDb() const noexcept { return lastReductionDb; }
 
 private:
@@ -87,6 +90,7 @@ private:
     float masterTarget = 0.75f;
     float masterSmoothing = 0.0f;
     float lastPeak = 0.0f;
+    TrackPeaks lastTrackPeaks {};
     float lastReductionDb = 0.0f;
 };
 

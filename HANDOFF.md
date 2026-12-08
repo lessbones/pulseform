@@ -2,6 +2,11 @@
 
 ## Windows preview changes
 
+Format 10 adds Crush step locks and stores the Effects / Output bypass state.
+The Mixer tab shares the sequencer's track selection and exposes Level, Pan,
+Plate Send and Delay Send for all tracks. Sound and Mixer dials display the
+current step values while the underlying sliders retain the base patch for edits.
+
 Format 9 stores the one-based loop start bar as `loopStartBar`. Playback
 runs over that absolute step range and earlier patterns start at Bar 1.
 The four bar buttons browse the complete pattern. The Loop Start selector
@@ -169,7 +174,7 @@ For another machine, run CTest and follow this smoke test.
 
 1. Start with an empty `PULSEFORM_DATA_DIR`. Open the app, play the demo and confirm all four bars follow and loop. Audition every voice.
 2. Turn off Follow, go to Bar 4 and Shift-click the kick's last pad. Draw a Sweep lock at step 64, then play the loop and listen for the changed kick.
-3. Start playback, select the tom, arm Record and drag FM. Verify the lane shows new values and the idle FM knob returns to the base value after the drag.
+3. Start playback, select the tom, arm Record and drag FM. Verify the lane shows new values and the FM knob follows the recorded steps. Open Mixer and record a Level drag on another track to verify that only that track receives the locks.
 4. Stop, export the JSON, reload the demo through New, then import the file. Confirm the locks are restored. Quit and reopen to check session restore.
 5. Try a smaller buffer and another sample rate in Audio. Check for clicks and underruns with cymbals, hats and fast retriggers.
 

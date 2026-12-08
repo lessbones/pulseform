@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/PatternFile.h"
+#include "core/Engine.h"
 
 #include <atomic>
 #include <functional>
@@ -13,6 +14,17 @@ struct PlaybackSignals {
     std::atomic<unsigned> auditions { 0 };
     std::atomic<int> step { -1 };
     std::atomic<float> peak { 0 }, reduction { 0 };
+    std::array<std::array<std::atomic<float>, 2>, trackCount> trackPeaks {};
+
+    void captureMeters(const Engine& engine) noexcept
+    {
+        accumulate(peak, engine.peak());
+        accumulate(reduction, engine.gainReductionDb());
+        const auto& peaks = engine.trackPeaks();
+        for (std::size_t track = 0; track < peaks.size(); ++track)
+            for (std::size_t channel = 0; channel < peaks[track].size(); ++channel)
+                accumulate(trackPeaks[track][channel], peaks[track][channel]);
+    }
 
     static void accumulate(std::atomic<float>& meter, float value) noexcept
     {

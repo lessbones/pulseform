@@ -48,7 +48,7 @@ juce::String patternJson(const PatternDocument& doc)
     auto result = object();
     auto& root = *result.getDynamicObject();
     const auto& pattern = doc.pattern;
-    root.setProperty("version", 9);
+    root.setProperty("version", 10);
     root.setProperty("name", doc.name);
     root.setProperty("tempo", pattern.tempo);
     root.setProperty("swing", pattern.swing);
@@ -59,6 +59,7 @@ juce::String patternJson(const PatternDocument& doc)
     root.setProperty("tapeMix", pattern.tapeMix);
     root.setProperty("tapeHiss", pattern.tapeHiss);
     root.setProperty("masterComp", pattern.masterComp);
+    root.setProperty("effectsBypassed", pattern.effectsBypassed);
     root.setProperty("reverbReturn", pattern.reverbReturn);
     root.setProperty("reverbDecay", pattern.reverbDecay);
     root.setProperty("reverbBrightness", pattern.reverbBrightness);
@@ -108,6 +109,7 @@ juce::String patternJson(const PatternDocument& doc)
         writeLocks(Parameter::pan);
         writeLocks(Parameter::reverbSend);
         writeLocks(Parameter::delaySend);
+        writeLocks(Parameter::crush);
         target.setProperty("module", text(voice.key));
         target.setProperty("crusherOn", track.crusherOn);
         target.setProperty("crusherAge", track.crusherAge);
@@ -138,9 +140,9 @@ juce::Result parsePattern(const juce::String& source, PatternDocument& document)
     if (result.failed()) return juce::Result::fail("The file does not contain valid JSON.");
     const auto tracks = property(root, "tracks");
     const auto version = property(root, "version");
-    const int format = number(version, 0, 9, 0);
-    if (!equalsInteger(version, format) || format < 1 || format > 9 || !tracks.isObject())
-        return juce::Result::fail("Choose a Pulseform pattern file from versions 1 through 9.");
+    const int format = number(version, 0, 10, 0);
+    if (!equalsInteger(version, format) || format < 1 || format > 10 || !tracks.isObject())
+        return juce::Result::fail("Choose a Pulseform pattern file from versions 1 through 10.");
 
     PatternDocument candidate;
     auto& pattern = candidate.pattern;
@@ -155,6 +157,8 @@ juce::Result parsePattern(const juce::String& source, PatternDocument& document)
     pattern.tapeHiss = number(property(root, "tapeHiss"), -96, -24, -96);
     const auto comp = property(root, "masterComp");
     pattern.masterComp = comp.isBool() && static_cast<bool>(comp);
+    const auto bypass = property(root, "effectsBypassed");
+    pattern.effectsBypassed = bypass.isBool() && static_cast<bool>(bypass);
     pattern.reverbReturn = number(property(root, "reverbReturn"), 0, 100, 35);
     pattern.reverbDecay = number(property(root, "reverbDecay"), 300, 6000, 1800);
     pattern.reverbBrightness = number(property(root, "reverbBrightness"), 0, 100, 60);
@@ -256,6 +260,7 @@ juce::Result parsePattern(const juce::String& source, PatternDocument& document)
             readLocks(reverbSendSpec());
             if (format >= 7) readLocks(delaySendSpec());
         }
+        if (format >= 10) readLocks(crushSpec());
     }
 
     if (!foundTrack) return juce::Result::fail("The file does not contain any Pulseform tracks.");

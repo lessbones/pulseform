@@ -19,7 +19,7 @@ constexpr int unlocked = -1;
 
 enum class Voice { kick, snare, clap, closedHat, openHat, crash, claves, tom, block, bass, count };
 enum class Parameter { pitch, decay, sweep, click, drive, level, tone, snap, spread, tail,
-                       metal, wash, overtone, fm, velocity, instability, wobbleRate, wobblePitch, wobbleFilter, wobbleLevel, wobbleDrive, cutoff, material, pan, reverbSend, attack, delaySend, count };
+                       metal, wash, overtone, fm, velocity, instability, wobbleRate, wobblePitch, wobbleFilter, wobbleLevel, wobbleDrive, cutoff, material, pan, reverbSend, attack, delaySend, crush, count };
 
 constexpr auto index(Voice voice) { return static_cast<std::size_t>(voice); }
 constexpr auto index(Parameter param) { return static_cast<std::size_t>(param); }
@@ -50,6 +50,7 @@ struct VoiceSpec {
 const VoiceSpec& spec(Voice);
 const ParameterSpec& velocitySpec();
 const ParameterSpec& panSpec();
+const ParameterSpec& crushSpec();
 const ParameterSpec& reverbSendSpec();
 const ParameterSpec& delaySendSpec();
 std::span<const ParameterSpec> instabilitySpecs();
@@ -113,6 +114,7 @@ struct Pattern {
     int delayWow = 14;
     bool delayPingPong = true;
     bool masterComp = false;
+    bool effectsBypassed = false;
     int tapeDrive = 0; // 0..36 dB
     int tapeHiss = -96; // dBFS; -96 is Off, up to -24
     int tapeMix = 0;   // 0..100 percent

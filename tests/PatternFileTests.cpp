@@ -16,6 +16,7 @@ int main()
     original.pattern.tapeMix = 83;
     original.pattern.tapeHiss = -47;
     original.pattern.masterComp = true;
+    original.pattern.effectsBypassed = true;
     original.pattern.reverbReturn = 47;
     original.pattern.reverbDecay = 3100;
     original.pattern.reverbBrightness = 81;
@@ -40,6 +41,8 @@ int main()
         track.pan = -42;
         track.setLock(panSpec(), 0, 0);
         track.setLock(panSpec(), 16, 99);
+        track.setLock(crushSpec(), 16, 0);
+        track.setLock(crushSpec(), 17, 94);
         track.setLock(reverbSendSpec(), 15, 87);
         track.setLock(delaySendSpec(), 16, 54);
         track.delaySend = 28;
@@ -50,8 +53,12 @@ int main()
     original.pattern.tracks[8].setLock(delaySendSpec(), 16, 67);
     original.pattern.tracks[9].setModule(Voice::bass);
     PatternDocument loaded;
-    check(parsePattern(patternJson(original), loaded).wasOk(), "Version 9 loads");
+    check(parsePattern(patternJson(original), loaded).wasOk(), "Version 10 loads");
     check(patternJson(original) == patternJson(loaded), "Module assignments, tape hiss, ratchets, patches, hits and locks round-trip");
+    check(loaded.pattern.effectsBypassed && loaded.pattern.masterComp
+          && loaded.pattern.tracks[0].lockValue(Parameter::crush, 16) == 0
+          && loaded.pattern.tracks[0].lockValue(Parameter::crush, 17) == 94,
+          "FX bypass and Crush locks round-trip without changing the underlying effect settings");
     const juce::String legacy = R"({"version":1,"name":"Old demo","tracks":{"crash":{"steps":[true],"params":{"tone":3100},"locks":{"metal":{"63":82}}},"clap":{"steps":[false,true]}}})";
     check(parsePattern(legacy, loaded).wasOk(), "Original version 1 patterns still load");
     check(loaded.pattern.tracks[5].module == Voice::crash && loaded.pattern.tracks[2].module == Voice::clap,
@@ -125,5 +132,7 @@ int main()
           "A two-bar loop starting at Bar 3 round-trips");
     check(parsePattern(R"({"version":9,"length":32,"loopStartBar":4,"tracks":{"kick":{"module":"kick","steps":[true]}}})", loaded).wasOk()
           && loaded.pattern.loopStartBar == 2, "Imported loops are clamped to the available bars");
+    check(!loaded.pattern.effectsBypassed && loaded.pattern.tracks[0].lockValue(Parameter::crush, 0) == unlocked,
+          "Version 9 preserves normal effects playback and starts without Crush automation");
     std::cout << "Pattern migration, round-trip, validation and clamping passed.\n";
 }

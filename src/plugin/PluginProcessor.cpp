@@ -91,8 +91,7 @@ public:
                 engine.renderStereo(buffer.getWritePointer(0, offset), buffer.getWritePointer(1, offset), count);
             else
                 engine.render(channels == 1 ? buffer.getWritePointer(0, offset) : nullptr, count);
-            PlaybackSignals::accumulate(session.playback.peak, engine.peak());
-            PlaybackSignals::accumulate(session.playback.reduction, engine.gainReductionDb());
+            session.playback.captureMeters(engine);
         };
 
         int rendered = 0;

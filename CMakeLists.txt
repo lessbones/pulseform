@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Pulseform VERSION 0.2.1 LANGUAGES C CXX)
+project(Pulseform VERSION 0.2.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ if(PULSEFORM_BUILD_APP)
         PRODUCT_NAME Pulseform
         COMPANY_NAME Pulseform
         BUNDLE_ID org.pulseform.drums
+        ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/Pulseform.png"
     )
     target_sources(Pulseform PRIVATE src/app/Main.cpp src/app/Studio.cpp src/app/PatternFile.cpp src/app/AudioExport.cpp)
     target_compile_definitions(Pulseform PRIVATE

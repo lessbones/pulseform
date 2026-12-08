@@ -26,6 +26,7 @@ const Colour accent { 0xffff806c };
 const Colour lilac { 0xffc2a8fc };
 const Colour darkInk { 0xff241720 };
 constexpr float tau = 2.0f * std::numbers::pi_v<float>;
+const juce::Identifier displayedKnobValue { "displayedKnobValue" };
 
 juce::Font font(float size, bool bold = false)
 {
@@ -81,10 +82,11 @@ String trackKnobReading(bool pan, int value)
     return value == 0 ? String("Off") : String(value) + "%";
 }
 
-const ParameterSpec& sendParameter(std::size_t send)
-{
-    return send == 0 ? reverbSendSpec() : delaySendSpec();
-}
+const ParameterSpec mixerLevel { Parameter::level, "Level", 0, 100, 75, "%", "Sets this track's loudness." };
+const std::array<const ParameterSpec*, 4> mixerParameters { &mixerLevel, &panSpec(), &reverbSendSpec(), &delaySendSpec() };
+constexpr std::array<std::string_view, 4> mixerLabels { "Level", "Pan", "Plate", "Delay" };
+constexpr float meterFloorDb = -48.0f;
+constexpr float meterSilence = 0.00398f;
 
 int pitchInput(const String& input, bool fine)
 {
@@ -117,9 +119,15 @@ int pitchInput(const String& input, bool fine)
 String formatted(const ParameterSpec& param, int value)
 {
     if (param.id == Parameter::pan) return trackKnobReading(true, value - 100);
+    if (param.id == Parameter::crush) return trackKnobReading(false, value);
     if (param.unit == "0.1 Hz") return String(value * 0.1, 1) + " Hz";
     if (param.id == Parameter::wobbleRate) return String(value * 0.01, 2) + " Hz";
     return String(value) + (param.unit.empty() ? String() : " " + text(param.unit));
+}
+
+int dialValue(Parameter parameter, int value)
+{
+    return parameter == Parameter::pan ? value - 100 : value;
 }
 
 Rectangle<int> column(Rectangle<int> area, int i, int columns)
@@ -177,6 +185,12 @@ void Studio::Theme::drawButtonBackground(Graphics& g, juce::Button& button, cons
 {
     const auto area = button.getLocalBounds().toFloat();
     const auto active = button.getToggleState();
+    if (button.getComponentID() == "mixerTrack") {
+        const auto colour = button.findColour(juce::TextButton::buttonOnColourId);
+        const auto fill = active ? colour.withAlpha(0.17f) : hover ? surface.brighter(0.12f) : surface;
+        rounded(g, area, fill, button.hasKeyboardFocus(false) ? lilac : border, 4.0f);
+        return;
+    }
     if (button.getComponentID() == "track") {
         const auto colour = button.findColour(juce::TextButton::buttonOnColourId);
         const auto fill = active ? colour.withAlpha(0.13f) : hover ? surface : panel.withAlpha(0.0f);
@@ -199,19 +213,22 @@ void Studio::Theme::drawButtonBackground(Graphics& g, juce::Button& button, cons
 void Studio::Theme::drawButtonText(Graphics& g, juce::TextButton& button, bool, bool)
 {
     const auto track = button.getComponentID() == "track";
+    const auto mixerTrack = button.getComponentID() == "mixerTrack";
     const auto active = button.getToggleState();
     auto area = button.getLocalBounds().reduced(track ? 20 : 2, 0);
     if (track) area = area.withRight(button.getWidth() - 2);
-    const auto colour = track && active ? button.findColour(juce::TextButton::buttonOnColourId)
+    const auto colour = (track || mixerTrack) && active ? button.findColour(juce::TextButton::buttonOnColourId)
         : button.findColour(active ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId);
-    drawText(g, button.getButtonText(), area, track ? 13.0f : 12.5f,
-             colour.withAlpha(button.isEnabled() ? 1.0f : 0.38f), active || track,
+    drawText(g, button.getButtonText(), area, track ? 13.0f : mixerTrack ? 11.5f : 12.5f,
+             colour.withAlpha(button.isEnabled() ? 1.0f : 0.38f), active || track || mixerTrack,
              track ? Justification::centredLeft : Justification::centred);
 }
 
 void Studio::Theme::drawRotarySlider(Graphics& g, int x, int y, int w, int h, float proportion,
                                      float start, float end, juce::Slider& slider)
 {
+    if (const auto shown = slider.getProperties()[displayedKnobValue]; !shown.isVoid())
+        proportion = static_cast<float>(slider.valueToProportionOfLength(static_cast<double>(shown)));
     const auto area = Rectangle<int>(x, y, w, h).toFloat().reduced(5.0f);
     const auto centre = area.getCentre();
     const auto radius = std::max(3.0f, std::min(area.getWidth(), area.getHeight()) / 2.0f - 2.0f);
@@ -239,9 +256,48 @@ void Studio::Theme::drawRotarySlider(Graphics& g, int x, int y, int w, int h, fl
     g.drawLine({ centre + tip * (face * 0.35f), centre + tip * (face * 0.77f) }, 2.4f);
 }
 
+void Studio::KnobDial::mouseDown(const juce::MouseEvent& event)
+{
+    if (!event.mods.isPopupMenu() && usePlaybackValueOnDrag && usePlaybackValueOnDrag()) {
+        const auto shown = getProperties()[displayedKnobValue];
+        if (!shown.isVoid()) setValue(static_cast<double>(shown), juce::dontSendNotification);
+    }
+    juce::Slider::mouseDown(event);
+}
+
+void Studio::Knob::showValue(const ParameterSpec& spec, int value)
+{
+    const auto position = std::clamp(dialValue(spec.id, value), static_cast<int>(dial.getMinimum()),
+                                     static_cast<int>(dial.getMaximum()));
+    if (dial.getProperties().set(displayedKnobValue, position)) dial.repaint();
+    reading.setText(formatted(spec, value), juce::dontSendNotification);
+}
+
 void Studio::Theme::drawLinearSlider(Graphics& g, int x, int y, int w, int h, float position,
                                      float min, float max, juce::Slider::SliderStyle style, juce::Slider& slider)
 {
+    if (style == juce::Slider::LinearVertical) {
+        if (const auto shown = slider.getProperties()[displayedKnobValue]; !shown.isVoid())
+            position = slider.getPositionOfValue(static_cast<double>(shown));
+        const auto centre = static_cast<float>(x) + static_cast<float>(w) * 0.5f;
+        const auto top = static_cast<float>(y);
+        const auto bottom = top + static_cast<float>(h);
+        const auto thumb = std::clamp(position, top, bottom);
+        const auto colour = slider.findColour(juce::Slider::trackColourId);
+        g.setColour(background);
+        g.fillRoundedRectangle(centre - 2.0f, top, 4.0f, static_cast<float>(h), 2.0f);
+        g.setColour(border);
+        for (int tick = 0; tick <= 4; ++tick)
+            g.drawHorizontalLine(y + h * tick / 4, centre - 7.0f, centre - 4.0f);
+        g.setColour(colour.withAlpha(0.58f));
+        g.fillRoundedRectangle(centre - 1.0f, thumb, 2.0f, bottom - thumb, 1.0f);
+        const auto fill = slider.isMouseOverOrDragging() ? surface.brighter(0.28f) : surface.brighter(0.17f);
+        rounded(g, { centre - 10.0f, thumb - 6.0f, 20.0f, 12.0f }, fill,
+                slider.hasKeyboardFocus(false) ? lilac : border.brighter(0.25f), 2.0f);
+        g.setColour(colour);
+        g.drawLine(centre - 6.0f, thumb, centre + 6.0f, thumb, 1.5f);
+        return;
+    }
     if (style != juce::Slider::LinearHorizontal) {
         LookAndFeel_V4::drawLinearSlider(g, x, y, w, h, position, min, max, style, slider);
         return;
@@ -476,7 +532,9 @@ Studio::Studio(PluginSession* hosted)
     selectedStep = document.pattern.loopStartStep();
 
     for (auto* button : { &playButton, &stopButton, &newButton, &importButton, &exportButton, &audioButton,
-                          &followButton, &hitButton, &recordButton, &clearButton, &soundPageButton, &instabilityPageButton, &masterCompButton, &pitchSnapButton, &pingPongButton }) {
+                          &followButton, &hitButton, &recordButton, &clearButton, &soundPageButton, &instabilityPageButton,
+                          &masterCompButton, &pitchSnapButton, &pingPongButton, &bypassEffectsButton,
+                          &patternViewButton, &mixerViewButton }) {
         addAndMakeVisible(*button);
         button->setMouseClickGrabsKeyboardFocus(false);
     }
@@ -519,19 +577,26 @@ Studio::Studio(PluginSession* hosted)
         if (followButton.getToggleState() && playhead >= 0)
             selectBar(playhead / stepsPerBar);
     };
-    recordButton.setTooltip("Arm automation recording. Play the pattern and move a voice knob.");
+    recordButton.setTooltip("Arm Record, press Play, then drag a Sound or Mixer knob to write step automation.");
     recordButton.setClickingTogglesState(true);
     recordButton.onClick = [this] {
         recording = recordButton.getToggleState();
-        draggedKnob.reset();
+        knobGesture.reset();
         syncVoice();
         syncLane();
     };
+    trackColour(patternViewButton, lilac);
+    trackColour(mixerViewButton, lilac);
+    patternViewButton.setToggleState(true, juce::dontSendNotification);
+    patternViewButton.setTooltip("Show the step sequencer.");
+    mixerViewButton.setTooltip("Show level, pan and sends for all ten tracks.");
+    patternViewButton.onClick = [this] { setMixerView(false); };
+    mixerViewButton.onClick = [this] { setMixerView(true); };
     soundPageButton.onClick = [this] {
-        instabilityPage = false; draggedKnob.reset(); syncVoice(); resized(); repaint();
+        instabilityPage = false; knobGesture.reset(); syncVoice(); resized(); repaint();
     };
     instabilityPageButton.onClick = [this] {
-        instabilityPage = true; draggedKnob.reset(); syncVoice(); resized(); repaint();
+        instabilityPage = true; knobGesture.reset(); syncVoice(); resized(); repaint();
     };
     pitchSnapButton.setTitle("Snap pitch to piano notes");
     pitchSnapButton.setTooltip("Snap Pitch to piano notes. Turn off to edit in Hz.");
@@ -637,7 +702,7 @@ Studio::Studio(PluginSession* hosted)
         if (module.getSelectedId() <= 0) return;
         const auto next = voiceAt(static_cast<std::size_t>(module.getSelectedId() - 1));
         if (next == selectedModule()) return;
-        draggedKnob.reset();
+        knobGesture.reset();
         selectedTrack().setModule(next);
         laneId = Parameter::pitch;
         syncVoice(); syncGrid(); syncLane(); resized(); change(true); repaint();
@@ -734,6 +799,14 @@ Studio::Studio(PluginSession* hosted)
     pingPongButton.setClickingTogglesState(true);
     trackColour(pingPongButton, lilac);
     pingPongButton.onClick = [this] { document.pattern.delayPingPong = pingPongButton.getToggleState(); change(); };
+    bypassEffectsButton.setTitle("Bypass Effects");
+    bypassEffectsButton.setTooltip("Bypass master and send effects. Track Crush, pan and output level stay active.");
+    bypassEffectsButton.setClickingTogglesState(true);
+    trackColour(bypassEffectsButton, accent);
+    bypassEffectsButton.onClick = [this] {
+        document.pattern.effectsBypassed = bypassEffectsButton.getToggleState();
+        change();
+    };
     masterCompButton.setTitle("Master compressor on or off");
     masterCompButton.setTooltip("One-button mastering: clean multiband compression, automatic makeup and peak limiting. Click to compare.");
     masterCompButton.setClickingTogglesState(true);
@@ -794,46 +867,41 @@ Studio::Studio(PluginSession* hosted)
         addAndMakeVisible(control.caption);
         addAndMakeVisible(control.reading);
         control.dial.onValueChange = [this, knob] { updateKnob(knob); };
-        control.dial.onDragStart = [this, knob] { draggedKnob = knob; };
-        control.dial.onDragEnd = [this] {
-            draggedKnob.reset();
-            if (recording && playback.playing.load() && !instabilityPage) syncVoice();
+        control.dial.usePlaybackValueOnDrag = [this] { return !instabilityPage && recordingKnobs(); };
+        control.dial.onDragStart = [this, knob] {
+            if (const auto* param = instrumentKnob(knob))
+                knobGesture = KnobGesture { selectedTrackIndex, param->id, std::nullopt };
         };
+        control.dial.onDragEnd = [this] { finishKnobGesture(); };
     }
 
-    for (std::size_t i = 0; i < sendKnobs.size(); ++i) {
-        auto& knob = sendKnobs[i];
-        const auto& spec = sendParameter(i);
-        knob.dial.setSliderStyle(juce::Slider::RotaryVerticalDrag);
-        knob.dial.setRotaryParameters(tau * 0.625f, tau * 1.375f, true);
-        knob.dial.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
-        knob.dial.setMouseDragSensitivity(145);
-        knob.dial.setTitle(text(spec.label));
-        knob.dial.setTooltip(text(spec.help));
-        knob.dial.setRange(spec.minimum, spec.maximum, 1);
-        knob.dial.setDoubleClickReturnValue(true, 0);
-        configureLabel(knob.caption, 11.5f, soft, true);
-        configureLabel(knob.reading, 11.5f, ink);
-        knob.caption.setText(i == 0 ? "Plate" : "Delay", juce::dontSendNotification);
-        addAndMakeVisible(knob.dial);
-        addAndMakeVisible(knob.caption);
-        addAndMakeVisible(knob.reading);
-        knob.dial.onValueChange = [this, i] {
-            auto& send = sendKnobs[i];
-            const auto id = sendParameter(i).id;
-            const auto value = juce::roundToInt(send.dial.getValue());
-            send.reading.setText(String(value) + "%", juce::dontSendNotification);
-            if (recording && playback.playing.load() && playback.step.load() >= 0) {
-                recordValue(id, value);
-                return;
-            }
-            auto& track = selectedTrack();
-            (id == Parameter::reverbSend ? track.reverbSend : track.delaySend) = value;
-            if (laneId == id) syncLane();
-            change();
-        };
-        knob.dial.onDragStart = [this, i] { draggedSend = i; };
-        knob.dial.onDragEnd = [this] { draggedSend.reset(); syncTrackEffects(); };
+    for (std::size_t track = 0; track < mixerStrips.size(); ++track) {
+        for (std::size_t i = 0; i < mixerParameters.size(); ++i) {
+            auto& knob = mixerStrips[track].controls[i];
+            const auto& param = *mixerParameters[i];
+            const auto level = param.id == Parameter::level;
+            knob.dial.setSliderStyle(level ? juce::Slider::LinearVertical : juce::Slider::RotaryVerticalDrag);
+            if (level) knob.dial.setSliderSnapsToMousePosition(false);
+            knob.dial.setRotaryParameters(tau * 0.625f, tau * 1.375f, true);
+            knob.dial.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+            knob.dial.setMouseDragSensitivity(145);
+            knob.dial.setTooltip(text(param.help));
+            knob.dial.setRange(dialValue(param.id, param.minimum), dialValue(param.id, param.maximum), 1);
+            configureLabel(knob.caption, 10.0f, dim, true);
+            configureLabel(knob.reading, 11.5f, ink);
+            knob.caption.setText(text(mixerLabels[i]), juce::dontSendNotification);
+            if (level) knob.reading.setJustificationType(Justification::centred);
+            addChildComponent(knob.dial);
+            addChildComponent(knob.caption);
+            addChildComponent(knob.reading);
+            knob.dial.onValueChange = [this, track, i] { updateMixerKnob(track, i); };
+            knob.dial.usePlaybackValueOnDrag = [this] { return recordingKnobs(); };
+            knob.dial.onDragStart = [this, track, id = param.id] {
+                knobGesture = KnobGesture { track, id, std::nullopt };
+                if (track != selectedTrackIndex) select(track, selectedStep);
+            };
+            knob.dial.onDragEnd = [this] { finishKnobGesture(); };
+        }
     }
 
     configureLabel(patternName, 13.0f, ink, true);
@@ -909,10 +977,13 @@ void Studio::resized()
     newButton.setBounds(fileTools.removeFromRight(57));
 
     auto fx = effectsArea.reduced(14, 12);
+    bypassEffectsButton.setBounds(fx.removeFromBottom(32));
+    fx.removeFromBottom(8);
+    const auto fxRowHeight = fx.getHeight() < 710 ? 32 : 36;
     fx.removeFromTop(28);
     meterArea = fx.removeFromTop(45);
-    const auto placeFx = [&fx](juce::Slider& slider, juce::Rectangle<int>& labelArea) {
-        labelArea = fx.removeFromTop(36);
+    const auto placeFx = [&fx, fxRowHeight](juce::Slider& slider, juce::Rectangle<int>& labelArea) {
+        labelArea = fx.removeFromTop(fxRowHeight);
         slider.setBounds(labelArea.withTrimmedTop(13).withTrimmedBottom(1));
     };
     placeFx(volume, volumeArea);
@@ -964,43 +1035,29 @@ void Studio::resized()
         it->setBounds(gridTools.removeFromRight(53).reduced(0, 1));
         gridTools.removeFromRight(5);
     }
-    patternName.setBounds(gridTools.withTrimmedLeft(191).withTrimmedRight(8));
+    patternViewButton.setBounds(gridTools.removeFromLeft(72));
+    gridTools.removeFromLeft(5);
+    mixerViewButton.setBounds(gridTools.removeFromLeft(60));
+    gridTools.removeFromLeft(9);
+    patternName.setVisible(gridTools.getWidth() >= 70);
+    patternName.setBounds(gridTools.withTrimmedRight(8));
     grid.removeFromTop(5);
-    gridColumns = grid;
-    gridColumns.removeFromLeft(198);
-    auto rows = grid.withTrimmedTop(23);
-
-    for (std::size_t voice = 0; voice < strips.size(); ++voice) {
-        auto& strip = strips[voice];
-        const auto y = rows.getY() + rows.getHeight() * static_cast<int>(voice) / static_cast<int>(trackCount);
-        const auto nextY = rows.getY() + rows.getHeight() * static_cast<int>(voice + 1) / static_cast<int>(trackCount);
-        auto row = rows.withTop(y).withBottom(nextY).reduced(0, 2);
-        strip.audition.setBounds(row.removeFromLeft(25).reduced(0, 1));
-        row.removeFromLeft(5);
-        strip.name.setBounds(row.removeFromLeft(100));
-        row.removeFromLeft(4);
-        strip.mute.setBounds(row.removeFromLeft(25).reduced(0, 1));
-        row.removeFromLeft(5);
-        strip.solo.setBounds(row.removeFromLeft(25).reduced(0, 1));
-        row.removeFromLeft(9);
-        for (int i = 0; i < stepsPerBar; ++i) {
-            auto cell = column(row, i, stepsPerBar).reduced(2, 0);
-            if (i % 4 == 0 && i != 0) cell.removeFromLeft(4);
-            strip.steps[static_cast<std::size_t>(i)].setBounds(cell);
+    for (std::size_t track = 0; track < strips.size(); ++track) {
+        for (auto& step : strips[track].steps) step.setVisible(!mixerView);
+        strips[track].name.setComponentID(mixerView ? "mixerTrack" : "track");
+        for (std::size_t i = 0; i < mixerParameters.size(); ++i) {
+            auto& knob = mixerStrips[track].controls[i];
+            knob.dial.setVisible(mixerView);
+            knob.reading.setVisible(mixerView);
+            knob.caption.setVisible(mixerView && i != 0);
         }
     }
+    if (mixerView) layoutMixer(grid);
+    else layoutPattern(grid);
 
     auto voice = voiceArea.reduced(16, 13);
     auto voiceHeader = voice.removeFromTop(32);
     hitButton.setBounds(voiceHeader.removeFromRight(85));
-    voiceHeader.removeFromRight(7);
-    auto sendArea = voiceHeader.removeFromRight(142);
-    for (auto& knob : sendKnobs) {
-        auto cell = sendArea.removeFromLeft(71);
-        knob.dial.setBounds(cell.removeFromLeft(34));
-        knob.caption.setBounds(cell.removeFromTop(16));
-        knob.reading.setBounds(cell);
-    }
     voiceHeader.removeFromRight(8);
     module.setBounds(voiceHeader.removeFromLeft(std::clamp(voiceHeader.getWidth() - 180, 69, 150)));
     voiceHeader.removeFromLeft(7);
@@ -1010,7 +1067,7 @@ void Studio::resized()
     voice.removeFromTop(25);
     auto controls = voice.removeFromBottom(std::clamp(voice.getHeight() * 57 / 100, 75, 142));
     scopeArea = voice.withTrimmedBottom(9);
-    const auto controlsInUse = static_cast<int>(knobParameters().size()) + (instabilityPage ? 0 : 2);
+    const auto controlsInUse = static_cast<int>(knobParameters().size());
     for (int i = 0; i < controlsInUse; ++i) {
         auto bounds = column(controls, i, controlsInUse);
         auto& control = knobs[static_cast<std::size_t>(i)];
@@ -1034,6 +1091,106 @@ void Studio::resized()
     lockEditor.setBounds(laneFooter.withTrimmedLeft(69));
     lane.setBounds(automation.withTrimmedBottom(5));
     statusLabel.setBounds(footerArea.withTrimmedLeft(2).withTrimmedRight(338));
+}
+
+void Studio::layoutPattern(Rectangle<int> area)
+{
+    gridColumns = area.withTrimmedLeft(198);
+    const auto rows = area.withTrimmedTop(23);
+    for (std::size_t track = 0; track < strips.size(); ++track) {
+        auto& strip = strips[track];
+        const auto i = static_cast<int>(track);
+        const auto y = rows.getY() + rows.getHeight() * i / static_cast<int>(trackCount);
+        const auto end = rows.getY() + rows.getHeight() * (i + 1) / static_cast<int>(trackCount);
+        auto row = rows.withTop(y).withBottom(end).reduced(0, 2);
+        strip.audition.setBounds(row.removeFromLeft(25).reduced(0, 1));
+        row.removeFromLeft(5);
+        strip.name.setBounds(row.removeFromLeft(100));
+        row.removeFromLeft(4);
+        strip.mute.setBounds(row.removeFromLeft(25).reduced(0, 1));
+        row.removeFromLeft(5);
+        strip.solo.setBounds(row.removeFromLeft(25).reduced(0, 1));
+        row.removeFromLeft(9);
+        for (int step = 0; step < stepsPerBar; ++step) {
+            auto cell = column(row, step, stepsPerBar).reduced(2, 0);
+            if (step % 4 == 0 && step != 0) cell.removeFromLeft(4);
+            strip.steps[static_cast<std::size_t>(step)].setBounds(cell);
+        }
+    }
+}
+
+void Studio::layoutMixer(Rectangle<int> area)
+{
+    const auto channels = area.withTrimmedLeft(22).withTrimmedTop(3);
+    for (std::size_t track = 0; track < mixerStrips.size(); ++track) {
+        auto& mixer = mixerStrips[track];
+        auto& strip = strips[track];
+        mixer.area = column(channels, static_cast<int>(track), static_cast<int>(trackCount)).reduced(2, 0);
+        auto content = mixer.area.reduced(5, 6);
+        strip.name.setBounds(content.removeFromTop(23));
+        content.removeFromTop(5);
+
+        auto actions = content.removeFromBottom(21);
+        actions = actions.withSizeKeepingCentre(std::min(75, actions.getWidth()), actions.getHeight());
+        strip.audition.setBounds(column(actions, 0, 3).reduced(1, 0));
+        strip.mute.setBounds(column(actions, 1, 3).reduced(1, 0));
+        strip.solo.setBounds(column(actions, 2, 3).reduced(1, 0));
+        content.removeFromBottom(3);
+        mixer.controls.front().reading.setBounds(content.removeFromBottom(17));
+
+        const auto rowHeight = std::clamp(content.getHeight() / 8, 30, 38);
+        for (std::size_t control = 1; control < mixer.controls.size(); ++control) {
+            auto row = content.removeFromTop(rowHeight);
+            row = row.withSizeKeepingCentre(std::min(78, row.getWidth()), row.getHeight());
+            auto& knob = mixer.controls[control];
+            knob.dial.setBounds(row.removeFromLeft(31));
+            row = row.withSizeKeepingCentre(row.getWidth(), 26);
+            knob.caption.setBounds(row.removeFromTop(11));
+            knob.reading.setBounds(row);
+        }
+
+        auto fader = content.withTrimmedTop(4).withSizeKeepingCentre(48, std::max(0, content.getHeight() - 4));
+        mixer.controls.front().dial.setBounds(fader.removeFromLeft(28));
+        fader.removeFromLeft(3);
+        mixer.meter = fader.withTrimmedTop(9).withTrimmedBottom(9);
+    }
+}
+
+void Studio::paintMixer(Graphics& g)
+{
+    const Colour signal { 0xff8ed4a3 };
+    const Colour loud { 0xffeab474 };
+    const auto firstMeter = mixerStrips.front().meter.reduced(2);
+    for (const auto db : { 0, -12, -24, -36, -48 }) {
+        const auto y = firstMeter.getY() - juce::roundToInt(firstMeter.getHeight() * static_cast<float>(db) / -meterFloorDb);
+        drawText(g, String(db), { gridArea.getX() + 13, y - 6, 20, 12 }, 9.5f, dim, false, Justification::centredRight);
+    }
+
+    constexpr std::array bands { 0.0f, 0.75f, 0.9375f, 1.0f };
+    const std::array colours { signal, loud, accent };
+    for (std::size_t track = 0; track < mixerStrips.size(); ++track) {
+        const auto& strip = mixerStrips[track];
+        const auto colour = Colour(0xff000000u | spec(document.pattern.tracks[track].module).colour);
+        const auto isSelected = track == selectedTrackIndex;
+        rounded(g, strip.area.toFloat(), isSelected ? panel.brighter(0.05f) : panel.darker(0.08f),
+                isSelected ? colour.withAlpha(0.48f) : border.withAlpha(0.75f), 5.0f);
+        g.setColour(colour.withAlpha(isSelected ? 0.95f : 0.57f));
+        g.fillRoundedRectangle(strip.area.withHeight(2).reduced(7, 0).toFloat(), 1.0f);
+        rounded(g, strip.meter.toFloat(), background, border, 2.0f);
+
+        for (std::size_t channel = 0; channel < strip.levels.size(); ++channel) {
+            const auto rail = column(strip.meter.reduced(2), static_cast<int>(channel), 2).reduced(1, 0).toFloat();
+            const auto db = juce::Decibels::gainToDecibels(strip.levels[channel], meterFloorDb);
+            const auto fill = std::clamp((db - meterFloorDb) / -meterFloorDb, 0.0f, 1.0f);
+            for (std::size_t band = 0; band < colours.size(); ++band) {
+                const auto bandTop = std::min(fill, bands[band + 1]);
+                if (bandTop <= bands[band]) break;
+                g.setColour(colours[band]);
+                g.fillRect(rail.withY(rail.getBottom() - rail.getHeight() * bandTop)
+                               .withHeight(rail.getHeight() * (bandTop - bands[band])));
+            }
+        }
+    }
 }
 
 void Studio::paint(Graphics& g)
@@ -1087,11 +1244,11 @@ void Studio::paint(Graphics& g)
         g.fillRoundedRectangle(column(lights, i, 16).reduced(1, 3).toFloat(), 1.8f);
     }
 
-    drawText(g, "Pattern sequencer", { gridArea.getX() + 15, gridArea.getY() + 13, 186, 31 }, 18.0f, ink, true);
-    g.setColour(border);
-    g.drawVerticalLine(patternName.getX() - 8, static_cast<float>(patternName.getY() + 7),
-                       static_cast<float>(patternName.getBottom() - 7));
-    caption(g, "VOICE", { gridArea.getX() + 46, gridColumns.getY(), 96, 22 });
+    if (patternName.isVisible()) {
+        g.setColour(border);
+        g.drawVerticalLine(patternName.getX() - 5, static_cast<float>(patternName.getY() + 7),
+                           static_cast<float>(patternName.getBottom() - 7));
+    }
     for (std::size_t i = 0; i < barButtons.size(); ++i) {
         const auto step = static_cast<int>(i) * stepsPerBar;
         if (!document.pattern.containsLoopStep(step)) continue;
@@ -1099,15 +1256,20 @@ void Studio::paint(Graphics& g)
         g.setColour(step == document.pattern.loopStartStep() ? accent : lilac.withAlpha(0.65f));
         g.fillRoundedRectangle(bounds.getX(), bounds.getBottom() + 1, bounds.getWidth(), 2, 1);
     }
-    for (int i = 0; i < stepsPerBar; ++i) {
-        const auto bounds = column(gridColumns.withHeight(22), i, stepsPerBar);
-        const auto step = page * stepsPerBar + i;
-        if (step == playhead) {
-            g.setColour(lilac);
-            g.fillRoundedRectangle(bounds.getCentreX() - 6.0f, static_cast<float>(bounds.getY() + 1), 12.0f, 2.0f, 1.0f);
+    if (mixerView) {
+        paintMixer(g);
+    } else {
+        caption(g, "VOICE", { gridArea.getX() + 46, gridColumns.getY(), 96, 22 });
+        for (int i = 0; i < stepsPerBar; ++i) {
+            const auto bounds = column(gridColumns.withHeight(22), i, stepsPerBar);
+            const auto step = page * stepsPerBar + i;
+            if (step == playhead) {
+                g.setColour(lilac);
+                g.fillRoundedRectangle(bounds.getCentreX() - 6.0f, static_cast<float>(bounds.getY() + 1), 12.0f, 2.0f, 1.0f);
+            }
+            drawText(g, String(step + 1).paddedLeft('0', 2), bounds, 11.5f,
+                     step == playhead ? lilac : i % 4 == 0 ? ink : dim, i % 4 == 0, Justification::centred);
         }
-        drawText(g, String(step + 1).paddedLeft('0', 2), bounds, 11.5f,
-                 step == playhead ? lilac : i % 4 == 0 ? ink : dim, i % 4 == 0, Justification::centred);
     }
 
     const auto& voice = spec(selectedModule());
@@ -1138,7 +1300,7 @@ void Studio::paint(Graphics& g)
     auto automation = automationArea.reduced(14, 13);
     drawText(g, "Automation", automation.removeFromTop(31).withTrimmedRight(96), 18.0f, ink, true);
     const String message = recording
-        ? (playback.playing.load() ? "Move a voice knob to record" : "Press Play to record")
+        ? (playback.playing.load() ? "Drag a Sound or Mixer knob" : "Press Play to record")
         : text("Drag to draw · Right-click to erase");
     drawText(g, message, automation.removeFromTop(33).withTrimmedLeft(parameter.getWidth() + 8),
              11.5f, recording ? accent : soft);
@@ -1154,9 +1316,22 @@ const ParameterSpec& Studio::laneParameter() const
     for (const auto& param : spec(selectedModule()).parameters)
         if (param.id == laneId) return param;
     if (laneId == Parameter::pan) return panSpec();
+    if (laneId == Parameter::crush) return crushSpec();
     if (laneId == Parameter::reverbSend) return reverbSendSpec();
     if (laneId == Parameter::delaySend) return delaySendSpec();
     return velocitySpec();
+}
+
+const ParameterSpec* Studio::instrumentKnob(std::size_t i) const
+{
+    const auto controls = knobParameters();
+    if (instabilityPage) return i < controls.size() ? &controls[i] : nullptr;
+    for (const auto& param : controls) {
+        if (param.id == Parameter::level) continue;
+        if (i == 0) return &param;
+        --i;
+    }
+    return i == 0 ? &crushSpec() : nullptr;
 }
 
 Colour Studio::voiceColour() const { return Colour(0xff000000u | spec(selectedModule()).colour); }
@@ -1169,10 +1344,10 @@ void Studio::select(std::size_t track, int step)
     page = selectedStep / stepsPerBar;
 
     if (changed) {
-        draggedKnob.reset();
-        draggedSend.reset();
+        if (knobGesture && knobGesture->track != selectedTrackIndex) knobGesture.reset();
         const auto options = spec(selectedModule()).parameters;
-        if (laneId != Parameter::velocity && laneId != Parameter::pan && laneId != Parameter::reverbSend && laneId != Parameter::delaySend && !std::ranges::any_of(options,
+        if (laneId != Parameter::velocity && laneId != Parameter::pan && laneId != Parameter::crush
+            && laneId != Parameter::reverbSend && laneId != Parameter::delaySend && !std::ranges::any_of(options,
             [this](const ParameterSpec& param) { return param.id == laneId; }))
             laneId = Parameter::decay;
         syncVoice();
@@ -1219,7 +1394,7 @@ void Studio::syncTransport()
     playButton.setToggleState(playing, juce::dontSendNotification);
     stopButton.setEnabled(playing || (synced && plugin->sequencerArmed.load()));
     if (!playing) {
-        draggedKnob.reset();
+        knobGesture.reset();
         playhead = -1;
         syncVoice();
         syncGrid();
@@ -1246,6 +1421,7 @@ void Studio::syncGrid()
         strip.name.setToggleState(i == selectedTrackIndex, juce::dontSendNotification);
         strip.mute.setToggleState(track.mute, juce::dontSendNotification);
         strip.solo.setToggleState(track.solo, juce::dontSendNotification);
+        if (mixerView) continue;
         for (int cell = 0; cell < stepsPerBar; ++cell) {
             const auto step = page * stepsPerBar + cell;
             const auto at = static_cast<std::size_t>(step);
@@ -1271,71 +1447,93 @@ void Studio::syncGrid()
     repaint(gridArea.withHeight(69));
 }
 
-void Studio::syncTrackEffects()
+void Studio::setMixerView(bool enabled)
 {
-    const auto& track = selectedTrack();
-    for (std::size_t i = 0; i < sendKnobs.size(); ++i) {
-        auto& knob = sendKnobs[i];
-        const auto value = track.baseValue(sendParameter(i).id);
-        knob.dial.setValue(value, juce::dontSendNotification);
-        knob.dial.setColour(juce::Slider::rotarySliderFillColourId, voiceColour());
-        knob.reading.setText(String(value) + "%", juce::dontSendNotification);
+    if (mixerView == enabled) return;
+    knobGesture.reset();
+    mixerView = enabled;
+    patternViewButton.setToggleState(!enabled, juce::dontSendNotification);
+    mixerViewButton.setToggleState(enabled, juce::dontSendNotification);
+    syncMixer();
+    syncKnobPlayback();
+    syncGrid();
+    resized();
+    repaint(gridArea);
+}
+
+void Studio::syncMixer()
+{
+    if (!mixerView) return;
+    for (std::size_t track = 0; track < mixerStrips.size(); ++track) {
+        const auto& voice = spec(document.pattern.tracks[track].module);
+        const auto level = std::ranges::find(voice.parameters, Parameter::level, &ParameterSpec::id);
+        const auto trackName = "Track " + String(static_cast<int>(track + 1)) + " " + text(voice.name);
+        for (std::size_t i = 0; i < mixerParameters.size(); ++i) {
+            auto& dial = mixerStrips[track].controls[i].dial;
+            const auto& param = *mixerParameters[i];
+            const auto initial = param.id == Parameter::level && level != voice.parameters.end() ? level->initial : param.initial;
+            dial.setDoubleClickReturnValue(true, dialValue(param.id, initial));
+            dial.setTitle(trackName + " " + text(param.label));
+            const auto colour = Colour(0xff000000u | voice.colour);
+            dial.setColour(juce::Slider::rotarySliderFillColourId, colour);
+            dial.setColour(juce::Slider::trackColourId, colour);
+        }
     }
-    repaint(effectsArea);
 }
 
 void Studio::syncVoice()
 {
-    syncTrackEffects();
+    syncMixer();
     parameter.clear(juce::dontSendNotification);
     module.setSelectedId(static_cast<int>(index(selectedModule())) + 1, juce::dontSendNotification);
     soundPageButton.setToggleState(!instabilityPage, juce::dontSendNotification);
     instabilityPageButton.setToggleState(instabilityPage, juce::dontSendNotification);
-    const auto controls = knobParameters();
     for (const auto& control : spec(selectedModule()).parameters)
         parameter.addItem(text(control.label), static_cast<int>(index(control.id)) + 1);
-    for (const auto* shared : { &velocitySpec(), &panSpec(), &reverbSendSpec(), &delaySendSpec() })
+    for (const auto* shared : { &velocitySpec(), &panSpec(), &crushSpec(), &reverbSendSpec(), &delaySendSpec() })
         parameter.addItem(text(shared->label), static_cast<int>(index(shared->id)) + 1);
     parameter.setSelectedId(static_cast<int>(index(laneId)) + 1, juce::dontSendNotification);
 
     for (std::size_t i = 0; i < knobs.size(); ++i) {
         auto& knob = knobs[i];
-        const auto valid = i < controls.size() + (instabilityPage ? 0 : 2);
-        knob.dial.setVisible(valid);
-        knob.caption.setVisible(valid);
-        knob.reading.setVisible(valid);
-        if (!valid) continue;
+        const auto* param = instrumentKnob(i);
+        knob.dial.setVisible(param != nullptr);
+        knob.caption.setVisible(param != nullptr);
+        knob.reading.setVisible(param != nullptr);
+        if (param == nullptr) continue;
         knob.dial.setColour(juce::Slider::rotarySliderFillColourId, voiceColour());
         knob.dial.setSkewFactor(1.0);
-        if (i >= controls.size()) {
-            const bool pan = i == controls.size();
-            const auto& track = selectedTrack();
-            const auto value = pan ? track.pan : (track.crusherOn ? std::max(1, track.crusherAge) : 0);
-            knob.dial.setTitle(pan ? "Pan" : "Crush");
-            knob.dial.setTooltip(pan ? "Places this track in the stereo mix."
-                                      : "Lowers sample rate and bit depth together. Zero bypasses the crusher.");
-            knob.dial.setRange(pan ? -100 : 0, 100, 1);
-            knob.dial.setDoubleClickReturnValue(true, 0);
-            knob.dial.setValue(value, juce::dontSendNotification);
-            knob.caption.setText(pan ? "Pan" : "Crush", juce::dontSendNotification);
-            knob.reading.setText(trackKnobReading(pan, value), juce::dontSendNotification);
-            continue;
-        }
-        const auto& specForKnob = controls[i];
-        const auto value = selectedTrack().base[index(specForKnob.id)];
-        knob.dial.setTitle(text(specForKnob.label));
-        knob.dial.setTooltip(text(specForKnob.help));
-        knob.dial.setColour(juce::Slider::rotarySliderFillColourId, voiceColour());
-        knob.dial.setRange(specForKnob.minimum, specForKnob.maximum, 1);
-        knob.dial.setSkewFactor(1.0);
-        if (specForKnob.id == Parameter::wobbleRate) knob.dial.setSkewFactorFromMidPoint(1000);
-        if (specForKnob.id == Parameter::pitch && specForKnob.maximum >= 4000)
-            knob.dial.setSkewFactorFromMidPoint(specForKnob.initial);
-        knob.dial.setDoubleClickReturnValue(true, specForKnob.initial);
-        knob.dial.setValue(value, juce::dontSendNotification);
-        knob.caption.setText(text(specForKnob.label), juce::dontSendNotification);
-        knob.reading.setText(formatted(specForKnob, value), juce::dontSendNotification);
+        knob.dial.setTitle(text(param->label));
+        knob.dial.setTooltip(text(param->help));
+        knob.dial.setRange(dialValue(param->id, param->minimum), dialValue(param->id, param->maximum), 1);
+        if (param->id == Parameter::wobbleRate) knob.dial.setSkewFactorFromMidPoint(1000);
+        if (param->id == Parameter::pitch && param->maximum >= 4000)
+            knob.dial.setSkewFactorFromMidPoint(param->initial);
+        knob.dial.setDoubleClickReturnValue(true, dialValue(param->id, param->initial));
+        knob.dial.setValue(dialValue(param->id, selectedTrack().baseValue(param->id)), juce::dontSendNotification);
+        knob.caption.setText(text(param->label), juce::dontSendNotification);
     }
+    syncKnobPlayback();
+}
+
+void Studio::syncKnobPlayback()
+{
+    const auto step = playback.step.load(std::memory_order_relaxed);
+    const auto playing = playback.playing.load() && document.pattern.containsLoopStep(step);
+    const auto show = [&](Knob& knob, std::size_t trackIndex, const ParameterSpec& param, bool canAnimate) {
+        if (knobGesture && knobGesture->track == trackIndex && knobGesture->parameter == param.id) return;
+        const auto& track = document.pattern.tracks[trackIndex];
+        const auto base = track.baseValue(param.id);
+        const auto locked = playing && canAnimate ? track.lockValue(param.id, step) : unlocked;
+        knob.dial.setValue(dialValue(param.id, base), juce::dontSendNotification);
+        knob.showValue(param, locked == unlocked ? base : locked);
+    };
+    for (std::size_t i = 0; i < knobs.size(); ++i)
+        if (const auto* param = instrumentKnob(i)) show(knobs[i], selectedTrackIndex, *param, !instabilityPage);
+    if (mixerView)
+        for (std::size_t track = 0; track < mixerStrips.size(); ++track)
+            for (std::size_t i = 0; i < mixerParameters.size(); ++i)
+                show(mixerStrips[track].controls[i], track, *mixerParameters[i], true);
 }
 
 void Studio::syncDelayControls()
@@ -1418,6 +1616,7 @@ void Studio::syncSession()
     tapeMix.setValue(document.pattern.tapeMix, juce::dontSendNotification);
     tapeHiss.setValue(document.pattern.tapeHiss, juce::dontSendNotification);
     masterCompButton.setToggleState(document.pattern.masterComp, juce::dontSendNotification);
+    bypassEffectsButton.setToggleState(document.pattern.effectsBypassed, juce::dontSendNotification);
     syncLoopControls();
     patternName.setText(document.name, juce::dontSendNotification);
     stopButton.setEnabled(playback.playing.load());
@@ -1431,6 +1630,7 @@ void Studio::change(bool updateWave)
     if (standalone) unsent = !standalone->mailbox.submit(document.pattern);
     requestSave();
     waveDirty |= updateWave;
+    syncKnobPlayback();
 }
 
 void Studio::requestSave()
@@ -1493,53 +1693,84 @@ void Studio::audition(std::size_t track)
 
 void Studio::updateKnob(std::size_t i)
 {
-    const auto controls = knobParameters();
-    if (i >= controls.size()) {
-        if (instabilityPage || i >= controls.size() + 2) return;
-        const auto value = juce::roundToInt(knobs[i].dial.getValue());
-        auto& track = selectedTrack();
-        const bool pan = i == controls.size();
-        if (pan && recording && playback.playing.load() && playback.step.load() >= 0) {
-            knobs[i].reading.setText(trackKnobReading(true, value), juce::dontSendNotification);
-            recordValue(Parameter::pan, value + 100);
-            return;
-        } else if (pan) {
-            track.pan = value;
-            if (laneId == Parameter::pan) syncLane();
-        } else {
-            track.crusherOn = value > 0;
-            track.crusherAge = value;
-            track.crusherBits = Crusher::bitsForAge(value);
-            track.crusherRate = Crusher::rateForAge(value);
-        }
-        knobs[i].reading.setText(trackKnobReading(pan, value), juce::dontSendNotification);
-        change();
-        return;
-    }
-    const auto& param = controls[i];
-    const auto value = juce::roundToInt(knobs[i].dial.getValue());
-    knobs[i].reading.setText(formatted(param, value), juce::dontSendNotification);
-    if (!instabilityPage && param.id != Parameter::pitch && recording && playback.playing.load() && playback.step.load() >= 0) {
-        recordValue(param.id, value);
+    const auto* param = instrumentKnob(i);
+    if (param == nullptr) return;
+    const auto id = param->id;
+    const auto value = juce::roundToInt(knobs[i].dial.getValue()) - dialValue(id, 0);
+    knobs[i].showValue(*param, value);
+    if (!instabilityPage && recordKnobChange(id, value)) return;
+
+    auto& track = selectedTrack();
+    if (id == Parameter::crush) {
+        track.crusherOn = value > 0;
+        track.crusherAge = value;
+        track.crusherBits = Crusher::bitsForAge(value);
+        track.crusherRate = Crusher::rateForAge(value);
     } else {
-        selectedTrack().base[index(param.id)] = static_cast<std::int16_t>(value);
-        if (param.id == laneId) syncLane();
-        change(true);
+        track.base[index(id)] = static_cast<std::int16_t>(value);
     }
+    if (id == laneId) syncLane();
+    change(id != Parameter::crush);
 }
 
-void Studio::recordValue(Parameter id, int value)
+void Studio::updateMixerKnob(std::size_t trackIndex, std::size_t control)
 {
-    const auto step = playback.step.load(std::memory_order_relaxed);
+    auto& knob = mixerStrips[trackIndex].controls[control];
+    const auto& param = *mixerParameters[control];
+    const auto id = param.id;
+    const auto value = juce::roundToInt(knob.dial.getValue()) - dialValue(id, 0);
+    if (trackIndex != selectedTrackIndex) select(trackIndex, selectedStep);
+    knob.showValue(param, value);
+    if (recordKnobChange(id, value)) return;
+
+    auto& track = selectedTrack();
+    if (id == Parameter::level) track.base[index(id)] = static_cast<std::int16_t>(value);
+    else if (id == Parameter::pan) track.pan = dialValue(id, value);
+    else if (id == Parameter::reverbSend) track.reverbSend = value;
+    else track.delaySend = value;
+    if (id == laneId) syncLane();
+    change(id == Parameter::level);
+}
+
+bool Studio::recordingKnobs() const
+{
+    return recording && playback.playing.load();
+}
+
+bool Studio::recordKnobChange(Parameter id, int value)
+{
+    if (!recordingKnobs()) return false;
+    if (knobGesture && knobGesture->parameter == id) knobGesture->heldValue = value;
+    recordValue(id, playback.step.load(std::memory_order_relaxed), value);
+    return true;
+}
+
+void Studio::recordValue(Parameter id, int step, int value)
+{
     if (!document.pattern.containsLoopStep(step)) return;
     laneId = id;
-    auto& track = selectedTrack();
-    if (track.locks[static_cast<std::size_t>(step)][index(id)] != value) {
-        track.setLock(laneParameter(), step, value);
-        syncGrid();
-        change();
+    const auto bar = step / stepsPerBar;
+    if (bar == page || followButton.getToggleState()) {
+        page = bar;
+        selectedStep = step;
     }
+    auto& track = selectedTrack();
+    const auto& param = laneParameter();
+    const auto at = static_cast<std::size_t>(step);
+    const auto refreshPitchBase = id == Parameter::pitch && track.pitchLockBases[at] != track.baseValue(id);
+    if (track.locks[at][index(id)] != value || refreshPitchBase) {
+        track.setLock(param, step, value);
+        change();
+        status("Recorded " + text(param.label) + " at step " + String(step + 1));
+    }
+    syncGrid();
     syncLane();
+}
+
+void Studio::finishKnobGesture()
+{
+    knobGesture.reset();
+    syncVoice();
 }
 
 void Studio::lockValue(int step, std::optional<int> value)
@@ -1558,6 +1789,7 @@ void Studio::lockValue(int step, std::optional<int> value)
 void Studio::load(PatternDocument fresh)
 {
     setTransport(false);
+    knobGesture.reset();
     document = std::move(fresh);
     page = document.pattern.loopStartBar;
     selectedStep = document.pattern.loopStartStep();
@@ -1771,6 +2003,7 @@ void Studio::timerCallback()
     if (plugin) {
         if (plugin->restoreRevision.load(std::memory_order_acquire) != restoreRevision) {
             auto restored = plugin->snapshot();
+            knobGesture.reset();
             restoreRevision = restored.restoreRevision;
             document = std::move(restored.document);
             page = document.pattern.loopStartBar;
@@ -1800,20 +2033,9 @@ void Studio::timerCallback()
         playhead = next;
         if (followButton.getToggleState() && document.pattern.containsLoopStep(next) && next / stepsPerBar != page)
             selectBar(next / stepsPerBar);
-        if (recording && next >= 0) {
-            if (draggedSend) {
-                const auto i = *draggedSend;
-                recordValue(sendParameter(i).id, juce::roundToInt(sendKnobs[i].dial.getValue()));
-            }
-            if (!instabilityPage && draggedKnob.has_value()) {
-                const auto i = *draggedKnob;
-                const auto controls = knobParameters();
-                if (i == controls.size())
-                    recordValue(Parameter::pan, juce::roundToInt(knobs[i].dial.getValue()) + 100);
-                else if (i < controls.size() && controls[i].id != Parameter::pitch)
-                    recordValue(controls[i].id, juce::roundToInt(knobs[i].dial.getValue()));
-            }
-        }
+        if (recordingKnobs() && knobGesture && knobGesture->heldValue)
+            recordValue(knobGesture->parameter, next, *knobGesture->heldValue);
+        syncKnobPlayback();
         syncGrid();
         lane.repaint();
     }
@@ -1830,6 +2052,18 @@ void Studio::timerCallback()
     if (std::abs(newMeter - meter) > 0.0003f) {
         meter = newMeter < 0.002f ? 0.0f : newMeter;
         repaint(meterArea);
+    }
+    for (std::size_t track = 0; track < mixerStrips.size(); ++track) {
+        auto& strip = mixerStrips[track];
+        bool changed = false;
+        for (std::size_t channel = 0; channel < strip.levels.size(); ++channel) {
+            const auto peak = playback.trackPeaks[track][channel].exchange(0.0f, std::memory_order_relaxed);
+            const auto level = std::max(peak, strip.levels[channel] * 0.91f);
+            const auto display = level >= meterSilence ? level : 0.0f;
+            changed |= std::abs(display - strip.levels[channel]) > 0.0001f;
+            strip.levels[channel] = display;
+        }
+        if (mixerView && changed) repaint(strip.meter);
     }
 }
 
@@ -1867,8 +2101,7 @@ void Studio::audioDeviceIOCallbackWithContext(const float* const*, int, float* c
     }
 
     playback.step.store(engine.currentStep(), std::memory_order_relaxed);
-    PlaybackSignals::accumulate(playback.reduction, engine.gainReductionDb());
-    PlaybackSignals::accumulate(playback.peak, engine.peak());
+    playback.captureMeters(engine);
 }
 
 } // namespace pulseform

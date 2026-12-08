@@ -82,13 +82,33 @@ private:
         std::array<StepButton, stepsPerBar> steps;
     };
 
+    class KnobDial final : public juce::Slider {
+    public:
+        void mouseDown(const juce::MouseEvent&) override;
+        std::function<bool()> usePlaybackValueOnDrag;
+    };
+
     struct Knob {
-        juce::Slider dial;
+        void showValue(const ParameterSpec&, int value);
+        KnobDial dial;
         juce::Label caption;
         juce::Label reading;
     };
 
+    struct MixerStrip {
+        std::array<Knob, 4> controls;
+        juce::Rectangle<int> area, meter;
+        std::array<float, 2> levels {};
+    };
+
+    struct KnobGesture {
+        std::size_t track;
+        Parameter parameter;
+        std::optional<int> heldValue;
+    };
+
     const ParameterSpec& laneParameter() const;
+    const ParameterSpec* instrumentKnob(std::size_t) const;
     Voice selectedModule() const { return selectedTrack().module; }
     std::span<const ParameterSpec> knobParameters() const { return instabilityPage ? instabilitySpecs() : spec(selectedModule()).parameters; }
     Track& selectedTrack() { return document.pattern.tracks[selectedTrackIndex]; }
@@ -100,10 +120,15 @@ private:
     void syncTransport();
     void syncGrid();
     void syncVoice();
+    void syncKnobPlayback();
     void syncLane();
     void syncSession();
     void syncLoopControls();
-    void syncTrackEffects();
+    void syncMixer();
+    void setMixerView(bool enabled);
+    void layoutMixer(juce::Rectangle<int> area);
+    void layoutPattern(juce::Rectangle<int> area);
+    void paintMixer(juce::Graphics&);
     void syncDelayControls();
     void change(bool waveformChanged = false);
     void requestSave();
@@ -111,7 +136,11 @@ private:
     void buildWaveform();
     void audition(std::size_t track);
     void updateKnob(std::size_t);
-    void recordValue(Parameter, int);
+    void updateMixerKnob(std::size_t track, std::size_t control);
+    bool recordingKnobs() const;
+    bool recordKnobChange(Parameter, int value);
+    void recordValue(Parameter, int step, int value);
+    void finishKnobGesture();
     void lockValue(int step, std::optional<int> value);
     void load(PatternDocument);
     void showNewMenu();
@@ -154,25 +183,27 @@ private:
     std::size_t selectedTrackIndex = 0;
     Parameter laneId = Parameter::sweep;
     bool recording = false;
-    std::optional<std::size_t> draggedSend;
+    std::optional<KnobGesture> knobGesture;
     int ratchetStep = 0;
     bool instabilityPage = false;
+    bool mixerView = false;
     bool paintValue = false;
     juce::Point<int> previousPaint;
-    std::optional<std::size_t> draggedKnob;
     juce::String audioError;
 
     std::array<TrackStrip, trackCount> strips;
     std::array<juce::TextButton, maxSteps / stepsPerBar> barButtons;
     std::array<Knob, 9> knobs;
-    std::array<Knob, 2> sendKnobs;
+    std::array<MixerStrip, trackCount> mixerStrips;
     juce::TextButton playButton { text("▶  Play") }, stopButton { text("■  Stop") };
     juce::TextButton newButton { "New" }, importButton { "Import" }, exportButton { "Export" }, audioButton { "Audio" };
     juce::TextButton exportAudioButton { "Export WAV" };
     juce::TextButton followButton { "Follow" }, hitButton { text("▶  Audition") };
     juce::TextButton recordButton { text("●  Record") }, clearButton { "Clear step" };
     juce::TextButton soundPageButton { "Sound" }, instabilityPageButton { "Instability" };
+    juce::TextButton patternViewButton { "Pattern" }, mixerViewButton { "Mixer" };
     juce::TextButton masterCompButton { "Master Comp" }, pitchSnapButton { "Snap" }, pingPongButton { "Ping-pong" };
+    juce::TextButton bypassEffectsButton { "Bypass Effects" };
     juce::Slider tempo, swing, volume, lockEditor, tapeDrive, tapeMix, tapeHiss, reverbReturn, reverbDecay, reverbBrightness, stereoWidth,
         delayReturn, delayTime, delayFeedback, delayTone, delayWow;
     juce::ComboBox length, loopStart, parameter, module, delayDivision;

@@ -474,6 +474,28 @@ void checkMasterCompressor()
     check(a == b, "Combined ratchets, tape hiss and mastering stay independent of block size");
 }
 
+void checkTrackMeters()
+{
+    Pattern mix;
+    mix.volume = 0;
+    mix.tracks[0].pan = -100;
+    mix.tracks[0].hits[0] = true;
+    mix.tracks[1].pan = 100;
+    mix.tracks[1].hits[0] = true;
+    Engine engine;
+    engine.setPattern(mix);
+    engine.prepare(rate);
+    engine.setPlaying(true);
+    engine.renderStereo(nullptr, nullptr, 1024);
+    const auto& peaks = engine.trackPeaks();
+    check(peaks[0][0] > 0.01f && peaks[0][1] < 0.00001f && peaks[1][1] > 0.01f && peaks[1][0] < 0.00001f,
+          "Track meters measure their own stereo signals after pan");
+    check(peaks[2][0] == 0.0f && peaks[2][1] == 0.0f && engine.peak() == 0.0f,
+          "Silent tracks stay dark and master volume does not affect track meters");
+    engine.renderStereo(nullptr, nullptr, 0);
+    check(engine.trackPeaks() == TrackPeaks{}, "A new render block resets its track peaks");
+}
+
 void checkCrusherAndPlate()
 {
     Crusher dry, fine, coarse;
@@ -534,6 +556,41 @@ void checkCrusherAndPlate()
     noSend.prepare(rate); noSend.setPattern(pattern); noSend.setPlaying(true);
     noSend.render(nullptr, 48000); noSend.render(nullptr, 24000);
     check(noSend.peak() < 1.0e-12f, "A zero send keeps the shared reverb silent");
+
+    const auto render = [](const Pattern& settings, int frames) {
+        Engine engine;
+        engine.setPattern(settings);
+        engine.prepare(rate);
+        engine.setPlaying(true);
+        std::vector<float> output(static_cast<std::size_t>(frames));
+        engine.render(output.data(), frames);
+        return output;
+    };
+    Pattern crushed;
+    auto& kick = crushed.tracks[0];
+    kick.hits[0] = true;
+    kick.crusherOn = true;
+    kick.crusherBits = Crusher::bitsForAge(100);
+    kick.crusherRate = Crusher::rateForAge(100);
+    auto automated = crushed;
+    automated.tracks[0].crusherOn = false;
+    automated.tracks[0].setLock(crushSpec(), 0, 100);
+    check(render(automated, 5000) == render(crushed, 5000), "Crush automation controls the crusher on its step");
+    automated.tracks[0].clearLock(Parameter::crush, 0);
+    check(render(automated, 5000) != render(crushed, 5000), "Clearing a Crush lock restores the base setting");
+
+    auto wet = crushed;
+    wet.tracks[0].reverbSend = wet.tracks[0].delaySend = 100;
+    wet.tapeDrive = 30;
+    wet.tapeMix = 100;
+    wet.tapeHiss = -32;
+    wet.stereoWidth = 300;
+    wet.masterComp = true;
+    const auto effected = render(wet, 24000);
+    wet.effectsBypassed = true;
+    const auto bypassed = render(wet, 24000);
+    check(bypassed == render(crushed, 24000) && effected != bypassed,
+          "FX bypass leaves the track crusher and removes master and send effects");
 }
 
 void checkPitchContourAndStereo()
@@ -716,6 +773,7 @@ int main()
     checkTape();
     checkRatchetsAndHiss();
     checkMasterCompressor();
+    checkTrackMeters();
     checkCrusherAndPlate();
     checkPitchContourAndStereo();
     checkMixerAutomationAndMeter();
